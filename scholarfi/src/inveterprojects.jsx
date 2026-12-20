@@ -1,84 +1,63 @@
-import React, { useState } from "react";
+import React from "react";
+import { Link } from "react-router-dom";
+import { useWeb3 } from "./Web3Context";
+import { fundingPercent, projectProgress, sameAddress } from "./utils";
+import { AppNav, EmptyState, PageHeader, ProgressBar, StatCard } from "./UI";
 import "./Styles/investerprojects.css";
-import { useNavigate } from "react-router-dom";
-import details from "./assets/rising.png";
-import user from "./assets/user.png"
 
-const InvesterProjects = () => {
-  const navigate = useNavigate();
-
-  const [projectDescription, setProjectDescription] = useState("");
-
-  const handleDetailsClick = () => {
-    setProjectDescription(
-      "ScholarFi is a decentralized platform that connects scholars with investors. Scholars pitch research ideas and get funding, while investors can track progress and engage transparently using blockchain technology."
-    );
-  };
+export default function InvesterProjects() {
+  const { currentAccount, data } = useWeb3();
+  const investments = data.investments.filter((item) => sameAddress(item.investor, currentAccount));
+  const total = investments.reduce((sum, item) => sum + item.amount, 0);
 
   return (
-    <div className="body">
-      <div className="header">
-        <img src="scholarfi.svg" id="two" alt="ScholarFi Logo" />
-        <h1>Welcome Subash Kumar,</h1>
-        <img src={user} id="one" alt="Profile" />
+    <>
+      <PageHeader
+        eyebrow="Investor workspace"
+        title="Invested projects"
+        subtitle="Every project you have supported and how it is progressing."
+        actions={<Link className="btn btn-sf-gold" to="/fundscholar">Fund more scholars</Link>}
+      />
+      <AppNav role="investor" active="investments" />
+
+      <div className="row g-3 mb-4">
+        <div className="col-md-6"><StatCard label="Projects backed" value={investments.length} icon="✎" /></div>
+        <div className="col-md-6"><StatCard label="Total invested" value={`${total.toFixed(1)} CELO`} icon="◈" /></div>
       </div>
 
-      <div className="flex">
-        <div className="all">
-          <div className="navbar">
-            <div className="navelements" onClick={() => navigate('/investordashboard')}>Dashboard</div>
-            <div className="navelements" id="active" onClick={() => navigate('/investedprojects')}>Invested Projects</div>
-            <div className="navelements" onClick={() => navigate('/fundscholar')}>Fund Scholars</div>
-            <div className="navelements" onClick={() => navigate('/investormetamask')}>Metamask</div>
-          </div>
+      {investments.length ? (
+        <div className="row g-4">
+          {investments.map((investment) => {
+            const project = data.projects.find((item) => item.id === Number(investment.projectId));
+            if (!project) return null;
+            return (
+              <div className="col-lg-6" key={investment.id}>
+                <div className="card h-100 border-0">
+                  <div className="card-body p-4">
+                    <div className="d-flex justify-content-between align-items-start gap-2">
+                      <h5 className="mb-1">{project.name}</h5>
+                      <span className="badge badge-sf-gold">{investment.amount} CELO</span>
+                    </div>
+                    <p className="small text-muted">{project.description}</p>
+                    <div className="mb-3"><ProgressBar value={projectProgress(project)} label="Milestones completed" /></div>
+                    <div className="mb-3"><ProgressBar value={fundingPercent(project)} label="Funding goal" /></div>
+                    <a className="small fw-semibold" href={project.githubLink} target="_blank" rel="noreferrer">
+                      View repository →
+                    </a>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
-
-        <div className="block">
-          <div className="scholars">
-            <h3>Invested Projects</h3>
-
-            <div className="one">
-              <p>ScholarFi</p>
-              <img
-                src={details}
-                id="three"
-                alt="ScholarFi project"
-                style={{ cursor: "pointer" }}
-                onClick={handleDetailsClick}
-              />
-            </div>
-
-            <div className="two">
-              <p>ScholarFi</p>
-              <img
-                src={details}
-                id="four"
-                alt="ScholarFi project"
-                style={{ cursor: "pointer" }}
-                onClick={handleDetailsClick}
-              />
-            </div>
-
-            <div className="three">
-              <p>ScholarFi</p>
-              <img
-                src={details}
-                id="five"
-                alt="ScholarFi project"
-                style={{ cursor: "pointer" }}
-                onClick={handleDetailsClick}
-              />
-            </div>
-          </div>
-
-          <div className="projects">
-            <h3>Tap the icon to see details</h3>
-            <p>{projectDescription}</p>
-          </div>
-        </div>
-      </div>
-    </div>
+      ) : (
+        <EmptyState
+          title="No investments yet"
+          text="Browse open proposals and fund a scholar to see your portfolio here."
+          actionLabel="Fund scholars"
+          actionTo="/fundscholar"
+        />
+      )}
+    </>
   );
-};
-
-export default InvesterProjects;
+}

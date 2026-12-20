@@ -1,108 +1,146 @@
-import React, { useState } from 'react';
-import './Styles/investerDasboard.css'; 
-import chat from "./assets/chat.png";
-import user from "./assets/user.png";
-import { useNavigate } from 'react-router-dom';
+import React, { useState } from "react";
+import { useWeb3 } from "./Web3Context";
+import { projectProgress, sameAddress } from "./utils";
+import { AppNav, Avatar, EmptyState, Modal, PageHeader, ProgressBar, StatCard } from "./UI";
+import "./Styles/investerDasboard.css";
 
-const InvestorDashboard = () => {
-  const navigate = useNavigate();
+export default function InvestorDashboard() {
+  const { currentAccount, profile, data, sendMessage, notify } = useWeb3();
+  const [selected, setSelected] = useState(null);
+  const [message, setMessage] = useState("");
+  const [version, setVersion] = useState(0);
 
-  const [showPopup, setShowPopup] = useState(false);
-  const [selectedScholar, setSelectedScholar] = useState('');
-  const [message, setMessage] = useState('');
-  const [sentMessage, setSentMessage] = useState('');
+  const scholars = data.users.filter(
+    (user) => user.role === "scholar" && !sameAddress(user.address, currentAccount)
+  );
+  const projects = data.projects;
+  const messages = data.messages.filter(
+    (item) => sameAddress(item.from, currentAccount) && sameAddress(item.to, selected)
+  );
+  const selectedProjects = selected ? projects.filter((project) => sameAddress(project.owner, selected)) : [];
+  const selectedScholar = scholars.find((scholar) => sameAddress(scholar.address, selected)) || null;
 
-  const handleChatClick = (scholarName) => {
-    setSelectedScholar(scholarName);
-    setShowPopup(true);
-    setMessage('');
-    setSentMessage('');
+  const openChat = (scholar) => {
+    setSelected(scholar.address);
+    setMessage("");
   };
 
-  const handleSend = () => {
-    setSentMessage(message);
-    setMessage('');
-    setShowPopup(false);
+  const handleSend = async (event) => {
+    event.preventDefault();
+    if (!message.trim() || !selected) return;
+    try {
+      await sendMessage({ to: selected, text: message.trim() });
+      setMessage("");
+      setVersion((value) => value + 1);
+    } catch (error) {
+      notify(error.message, "danger");
+    }
   };
 
   return (
-    <div className="body">
-      <div className="header">
-        <img src="scholarfi.svg" alt="ScholarFi Logo" id="two" />
-        <h1>Welcome Subash Kumar,</h1>
-        <img src={user} alt="Profile" id="one" />
+    <>
+      <PageHeader
+        eyebrow="Investor workspace"
+        title={`Welcome back, ${profile?.name || "Investor"}`}
+        subtitle="Discover scholars, follow their milestones and get in touch."
+      />
+      <AppNav role="investor" active="dashboard" />
+      <div className="row g-3 mb-4">
+        <div className="col-md-4"><StatCard label="Scholars to explore" value={scholars.length} icon="◉" /></div>
+        <div className="col-md-4"><StatCard label="Open projects" value={projects.length} icon="✎" /></div>
+        <div className="col-md-4"><StatCard label="Total pledged" value={`${projects.reduce((sum, p) => sum + p.funded, 0).toFixed(1)} CELO`} icon="◈" /></div>
       </div>
 
-      <div className="flex">
-        <div className="all">
-          <div className="navbar">
-            <div className="navelements" id="active" onClick={() => navigate('/investordashboard')}>Dashboard</div>
-            <div className="navelements" onClick={() => navigate('/investedprojects')}>Invested Projects</div>
-            <div className="navelements" onClick={() => navigate('/fundscholar')}>Fund Scholars</div>
-            <div className="navelements" onClick={() => navigate('/investormetamask')}>Metamask</div>
+      <div className="row g-4">
+        <div className="col-lg-5">
+          <div className="card border-0 h-100">
+            <div className="card-header">List of scholars</div>
+            <div className="card-body p-3">
+              {scholars.length ? (
+                <div className="list-group list-group-flush">
+                  {scholars.map((scholar) => (
+                    <div className="list-group-item d-flex align-items-center gap-3" key={scholar.address}>
+                      <Avatar name={scholar.name} />
+                      <div className="flex-grow-1">
+                        <div className="fw-semibold">{scholar.name}</div>
+                        <div className="small text-muted">{scholar.email}</div>
+                      </div>
+                      <button className="btn btn-outline-primary btn-sm" onClick={() => openChat(scholar)}>
+                        Message
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState title="No scholars yet" text="New scholars will appear here once they register." />
+              )}
+            </div>
           </div>
         </div>
-
-        <div className="block">
-          <div className="scholars">
-            <h3>List Of Scholars</h3>
-            <div className="one">
-              <img src={user} alt="Scholar 1" id="three" />
-              <p>jayabalakumaran</p>
-              <img
-                src={chat}
-                alt="Chat Icon"
-                id="four"
-                style={{ cursor: "pointer" }}
-                onClick={() => handleChatClick('jayabalakumaran')}
-              />
+        <div className="col-lg-7">
+          <div className="card border-0 h-100">
+            <div className="card-header">
+              {selectedScholar ? `${selectedScholar.name}'s progress` : "Select a scholar"}
             </div>
+            <div className="card-body p-4">
+              {selectedProjects.length ? (
+                selectedProjects.map((project) => (
+                  <div className="mb-4" key={project.id}>
+                    <div className="d-flex justify-content-between align-items-center mb-2">
+                      <h6 className="mb-0">{project.name}</h6>
+                      <span className="small text-muted">{project.category}</span>
+                    </div>
+                    <ProgressBar value={projectProgress(project)} label="Milestones completed" />
+                  </div>
+                ))
+              ) : (
+                <p className="sf-subtitle mb-4">Pick a scholar from the list to see their progress.</p>
+              )}
 
-            <div className="two">
-              <img src={user} alt="Scholar 2" id="five" />
-              <p>Scholar_abc</p>
-              <img
-                src={chat}
-                alt="Chat Icon"
-                id="six"
-                style={{ cursor: "pointer" }}
-                onClick={() => handleChatClick('Scholar_abc')}
-              />
             </div>
           </div>
+        </div>
+      </div>
 
-          <div className="projects">
-            <h3>{selectedScholar}'s progress</h3>
-            <div className="barout">
-              <div className="barlevel" style={{ width: '80%', backgroundColor: 'green', color: 'white' }}>80%</div>
-            </div>
-            {sentMessage && (
-              <div className="message-box">
-                <h4>Message Sent to {selectedScholar}:</h4>
-                <p>{sentMessage}</p>
-              </div>
+      {selectedScholar && (
+        <Modal
+          title={`Message ${selectedScholar.name}`}
+          onClose={() => setSelected(null)}
+          size=""
+          footer={
+            <button className="btn btn-primary" type="submit" form="scholar-chat-form">
+              Send message
+            </button>
+          }
+        >
+          <p className="small text-muted mb-3">
+            Chat with {selectedScholar.name} about their research and funding needs.
+          </p>
+          <div className="border rounded p-3 mb-3 bg-light" style={{ maxHeight: 200, overflowY: "auto" }}>
+            {messages.length ? (
+              messages.slice(0, 10).map((item) => (
+                <div className="small mb-2" key={`${item.id}-${version}`}>
+                  <strong>You:</strong> {item.text}
+                </div>
+              ))
+            ) : (
+              <div className="small text-muted mb-0">No messages yet. Start the conversation below.</div>
             )}
           </div>
-        </div>
-      </div>
-
-      {showPopup && (
-        <div className="popup">
-          <div className="popup-content">
-            <h3>Send Message to {selectedScholar}</h3>
+          <form id="scholar-chat-form" onSubmit={handleSend}>
+            <label className="form-label fw-semibold" htmlFor="scholar-message">Your message</label>
             <input
+              id="scholar-message"
+              className="form-control"
               type="text"
+              placeholder="Write a message…"
               value={message}
-              placeholder="Type your message..."
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(event) => setMessage(event.target.value)}
+              required
             />
-            <button onClick={handleSend}>Send</button>
-            <button onClick={() => setShowPopup(false)} style={{ marginLeft: '10px' }}>Cancel</button>
-          </div>
-        </div>
+          </form>
+        </Modal>
       )}
-    </div>
+    </>
   );
-};
-
-export default InvestorDashboard;
+}

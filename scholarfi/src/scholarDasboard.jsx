@@ -1,129 +1,155 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ethers } from 'ethers';
-import './Styles/scholar-dasboard.css';
-import usericon from "./assets/user.png";
+import React, { useState } from "react";
+import { Link } from "react-router-dom";
+import { useWeb3 } from "./Web3Context";
+import { fundingPercent, projectProgress, sameAddress } from "./utils";
+import { AppNav, Avatar, EmptyState, Modal, PageHeader, ProgressBar, StatCard } from "./UI";
+import "./Styles/scholar-dasboard.css";
 
-const ScholarDashboard = () => {
-  const navigate = useNavigate();
+export default function ScholarDashboard() {
+  const { account, currentAccount, profile, data, connect, busy, toggleMilestone, notify } = useWeb3();
+  const [selected, setSelected] = useState(null);
+  const projects = data.projects.filter((project) => sameAddress(project.owner, currentAccount));
+  const totalFunded = projects.reduce((sum, project) => sum + project.funded, 0);
+  const completed = projects.reduce(
+    (sum, project) => sum + project.milestones.filter((milestone) => milestone.done).length,
+    0
+  );
 
-  // Sample project (replace with actual fetched data)
-  const [project] = useState({
-    name: 'ScholarFi',
-    description: 'A decentralized platform for research funding and tracking.',
-    githubLink: 'https://github.com/yourusername/scholarfi',
-  });
-
-  const [showModal, setShowModal] = useState(false);
-
-  const connectWallet = async () => {
-    if (window.ethereum) {
-      try {
-        const provider = new ethers.providers.Web3Provider(window.ethereum);
-        await provider.send("eth_requestAccounts", []);
-        const signer = provider.getSigner();
-        const address = await signer.getAddress();
-        console.log("Connected:", address);
-      } catch (error) {
-        console.error("Wallet connection failed", error);
-      }
-    } else {
-      alert("MetaMask not detected");
+  const handleToggle = async (milestoneId) => {
+    try {
+      const updated = await toggleMilestone({ projectId: selected.id, milestoneId });
+      setSelected({ ...updated });
+    } catch (error) {
+      notify(error.message, "danger");
     }
   };
 
   return (
-    <div className="body">
-      <div className="header">
-        <h1>Welcome Jayabalakumaran,</h1>
-        <img src={usericon} alt="Profile" id="one" />
-      </div>
+    <>
+      <PageHeader
+        eyebrow="Scholar workspace"
+        title={`Welcome back, ${profile?.name || "Scholar"}`}
+        subtitle="Here is the state of your research projects."
+        actions={
+          <>
+            <Link className="btn btn-outline-primary" to="/scholarmetamask">Wallet</Link>
+            <Link className="btn btn-sf-gold" to="/pitchproject">Pitch a project</Link>
+          </>
+        }
+      />
+      <AppNav role="scholar" active="dashboard" />
 
-      <div className="flex">
-        <div className="all">
-          <div className="navbar">
-            <div className="navelements" id="active" onClick={() => navigate('/scholarDashboard')}>Dashboard</div>
-            <div className="navelements" onClick={() => navigate('/scholarproject')}>Invested Projects</div>
-            <div className="navelements" onClick={() => navigate('/fund')}>Fund Scholars</div>
-            <div className="navelements" onClick={connectWallet}>Metamask</div>
-          </div>
+      {!account && (
+        <div className="alert alert-info py-2 small">
+          You are viewing demo data stored in this browser. Connect a wallet to link projects to your address.
         </div>
+      )}
 
-        <div className="block">
-          <div className="add"></div>
+      <>
+          <div className="row g-3 mb-4">
+            <div className="col-md-4"><StatCard label="Active projects" value={projects.length} icon="✎" /></div>
+            <div className="col-md-4"><StatCard label="CELO pledged" value={totalFunded.toFixed(1)} icon="◈" /></div>
+            <div className="col-md-4"><StatCard label="Milestones done" value={completed} icon="✓" /></div>
+          </div>
 
-          <div className="scholars">
-            <h3>Your current projects</h3>
-            <div className="one">
-              <h3>{project.name}</h3>
-              <button
-                onClick={() => setShowModal(true)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#007bff',
-                  textDecoration: 'underline',
-                  cursor: 'pointer',
-                  padding: 0,
-                  fontSize: 'inherit'
-                }}
-              >
-                See Full details &gt;
-              </button>
+          <div className="row g-4">
+            <div className="col-lg-8">
+              <div className="card border-0 h-100">
+                <div className="card-header d-flex justify-content-between align-items-center">
+                  <span>Your current projects</span>
+                  <Link to="/scholarproject" className="small">View all →</Link>
+                </div>
+                <div className="card-body p-4">
+                  {projects.length ? (
+                    <div className="list-group list-group-flush">
+                      {projects.map((project) => (
+                        <div className="list-group-item px-0 py-3" key={project.id}>
+                          <div className="d-flex justify-content-between align-items-start gap-3 flex-wrap">
+                            <div>
+                              <h5 className="mb-1">{project.name}</h5>
+                              <span className="badge badge-sf-teal">{project.category}</span>
+                            </div>
+                            <button className="btn btn-outline-primary btn-sm" onClick={() => setSelected(project)}>
+                              Full details
+                            </button>
+                          </div>
+                          <p className="small text-muted mt-2 mb-3">{project.description}</p>
+                          <ProgressBar value={projectProgress(project)} label="Milestone progress" />
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <EmptyState
+                      title="No projects yet"
+                      text="Pitch your first research idea to start receiving support."
+                      actionLabel="Pitch a project"
+                      actionTo="/pitchproject"
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="col-lg-4">
+              <div className="card border-0 h-100">
+                <div className="card-header">Your profile</div>
+                <div className="card-body p-4 text-center">
+                  <Avatar name={profile?.name || "Scholar"} size="lg" />
+                  <h5 className="mt-3 mb-1">{profile?.name || "Scholar"}</h5>
+                  <p className="small text-muted">{profile?.email || "No email on file"}</p>
+                  <div className="sf-divider" />
+                  <p className="small text-muted mb-0">
+                    Keep your milestones up to date so investors can follow your progress.
+                  </p>
+                  {!profile && (
+                    <button className="btn btn-primary btn-sm mt-3" onClick={() => connect("scholar")} disabled={busy}>
+                      Create profile
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="projects">
-            <h3>Your Previous Projects</h3>
-            <p>Nothing To Show..</p>
+          <div className="card border-0 mt-4">
+            <div className="card-header">Previous projects</div>
+            <div className="card-body p-4">
+              <EmptyState title="Nothing to show yet" text="Completed projects will appear here." />
+            </div>
           </div>
-        </div>
-      </div>
+      </>
 
-      {/* Modal */}
-      {showModal && (
-        <div style={styles.modalOverlay}>
-          <div style={styles.modalContent}>
-            <h2>{project.name}</h2>
-            <p><strong>Description:</strong> {project.description}</p>
-            <p><strong>GitHub:</strong> <a href={project.githubLink} target="_blank" rel="noopener noreferrer">{project.githubLink}</a></p>
-            <button onClick={() => setShowModal(false)} style={styles.closeButton}>Close</button>
+      {selected && (
+        <Modal
+          title={selected.name}
+          onClose={() => setSelected(null)}
+          footer={<button className="btn btn-primary" onClick={() => setSelected(null)}>Close</button>}
+        >
+          <p>{selected.description}</p>
+          <p className="small">
+            <strong>Repository:</strong>{" "}
+            <a href={selected.githubLink} target="_blank" rel="noreferrer">{selected.githubLink}</a>
+          </p>
+          <div className="mb-4">
+            <ProgressBar value={fundingPercent(selected)} label="Funding goal reached" />
           </div>
-        </div>
+          <h6>Milestones</h6>
+          <div className="list-group list-group-flush">
+            {selected.milestones.map((milestone) => (
+              <div className="list-group-item px-0 d-flex justify-content-between align-items-center" key={milestone.id}>
+                <span>
+                  <span className={`me-2 ${milestone.done ? "text-success" : "text-muted"}`}>
+                    {milestone.done ? "✓" : "○"}
+                  </span>
+                  {milestone.title}
+                </span>
+                <button className="btn btn-outline-secondary btn-sm" onClick={() => handleToggle(milestone.id)}>
+                  {milestone.done ? "Mark open" : "Mark done"}
+                </button>
+              </div>
+            ))}
+          </div>
+        </Modal>
       )}
-    </div>
+    </>
   );
-};
-
-// Basic inline styles for the modal
-const styles = {
-  modalOverlay: {
-    position: 'fixed',
-    top: 0, left: 0,
-    width: '100vw', height: '100vh',
-    backgroundColor: 'rgba(0,0,0,0.6)',
-    display: 'flex',
-    justifyContent: 'center',
-    alignItems: 'center',
-    zIndex: 1000
-  },
-  modalContent: {
-    backgroundColor: 'white',
-    padding: '2rem',
-    borderRadius: '10px',
-    width: '80%',
-    maxWidth: '500px',
-    textAlign: 'left'
-  },
-  closeButton: {
-    marginTop: '1rem',
-    backgroundColor: '#007bff',
-    color: 'white',
-    padding: '0.5rem 1rem',
-    border: 'none',
-    borderRadius: '5px',
-    cursor: 'pointer'
-  }
-};
-
-export default ScholarDashboard;
+}

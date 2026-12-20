@@ -1,8 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import App from "./App.jsx";
 
-test("renders learn react link", () => {
+test("renders the ScholarFi landing page", () => {
   render(<App />);
-  const linkElement = screen.getByText(/learn react/i);
-  expect(linkElement).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: /fund research/i })).toBeInTheDocument();
+  expect(screen.getAllByRole("link", { name: /join as a scholar/i }).length).toBeGreaterThan(0);
+  expect(screen.getByRole("link", { name: /invest in research/i })).toBeInTheDocument();
 });
