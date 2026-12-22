@@ -46,26 +46,15 @@ CREATE TABLE IF NOT EXISTS investments (
   tx_hash     TEXT NOT NULL UNIQUE
 );
 
--- Upgrade existing investment precision.
-ALTER TABLE investments
-  ALTER COLUMN amount TYPE NUMERIC(38, 18)
-  USING amount::NUMERIC(38, 18);
-
 -- Exact blockchain amount in wei (1 CELO = 10^18 wei).
 ALTER TABLE investments
   ADD COLUMN IF NOT EXISTS amount_wei NUMERIC(78, 0);
 
--- Backfill old investment records.
-UPDATE investments
-SET amount_wei = ROUND(amount * 1000000000000000000)
-WHERE amount_wei IS NULL;
-
 ALTER TABLE investments
   ALTER COLUMN amount_wei SET NOT NULL;
 
-ALTER TABLE investments
-  ADD CONSTRAINT investments_amount_wei_positive
-  CHECK (amount_wei > 0);
+-- Investment precision upgrade, legacy backfill and amount_wei check constraint
+-- are applied idempotently by applyMigrations in src/db.js.
 
 CREATE INDEX IF NOT EXISTS idx_investments_project
   ON investments(project_id);
@@ -142,9 +131,4 @@ SELECT tx_hash, 'investment', id::TEXT, date
 FROM investments
 ON CONFLICT (tx_hash) DO NOTHING;
 
--- Keep the SERIAL sequence ahead of manually inserted on-chain IDs.
-SELECT setval(
-  pg_get_serial_sequence('projects', 'id'),
-  GREATEST(COALESCE((SELECT MAX(id) FROM projects), 1), 1),
-  EXISTS (SELECT 1 FROM projects)
-);
+-- SERIAL sequence sync for manually inserted on-chain IDs is done in src/db.js.

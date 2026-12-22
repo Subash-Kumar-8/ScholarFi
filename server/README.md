@@ -23,8 +23,7 @@ To run the API against your own PostgreSQL instance:
 ```bash
 cd server
 npm install
-cp .env.example .env
-# set DATABASE_URL in .env
+# create a gitignored .env with DATABASE_URL (see the configuration table below)
 npm start
 ```
 
@@ -153,7 +152,7 @@ Errors use a consistent shape:
 
 ## Configuration
 
-See [.env.example](./.env.example). Important variables:
+Configure a gitignored `server/.env`. Important variables:
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -161,8 +160,8 @@ See [.env.example](./.env.example). Important variables:
 | `HOST` | `0.0.0.0` | |
 | `NODE_ENV` | `development` | Production requires `CORS_ORIGIN` |
 | `CORS_ORIGIN` | `http://localhost:3000` in dev | Required in production; comma-separated list supported |
-| `DATABASE_URL` | local `postgres://postgres:postgres@localhost:5432/scholarfi` | Required in production |
-| `DATABASE_SSL` | `false` | Set true for TLS-required providers |
+| `DATABASE_URL` | local `postgres://postgres:postgres@localhost:5432/scholarfi` | Required in production; must include `sslmode=require` or `sslmode=verify-full` |
+| `DATABASE_SSL` | `false` | Set true to force TLS locally; production always uses verified TLS |
 | `DB_POOL_MAX` | `10` | Maximum PostgreSQL connections per API instance |
 | `SIGNATURE_MAX_AGE_MS` | `300000` | Signature validity window |
 | `RATE_LIMIT_WRITES` / `RATE_LIMIT_WINDOW_MS` | `120` / `900000` | Per-IP POST limit, shared through PostgreSQL |

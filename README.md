@@ -83,12 +83,12 @@ If required production variables are missing, the app shows a **Configuration re
 
 ### Backend production settings
 
-Set these on the API host (see [`server/.env.example`](./server/.env.example)):
+Set these on the API host (see the configuration table in [`server/README.md`](./server/README.md#configuration)):
 
 ```env
 NODE_ENV=production
 CORS_ORIGIN=https://scholarfi.example.com
-DATABASE_URL=postgres://user:password@postgres-host:5432/scholarfi
+DATABASE_URL=postgres://user:password@postgres-host:5432/scholarfi?sslmode=require
 DATABASE_SSL=true
 CHAIN_ID=11142220
 RPC_URL=https://forno.celo-sepolia.celo-testnet.org
