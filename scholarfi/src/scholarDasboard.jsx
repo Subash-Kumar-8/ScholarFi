@@ -2,11 +2,11 @@ import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { useWeb3 } from "./Web3Context";
 import { fundingPercent, projectProgress, sameAddress } from "./utils";
-import { AppNav, Avatar, EmptyState, Modal, PageHeader, ProgressBar, StatCard } from "./UI";
+import { AppNav, EmptyState, Modal, PageHeader, ProfileCard, ProgressBar, StatCard } from "./UI";
 import "./Styles/scholar-dasboard.css";
 
 export default function ScholarDashboard() {
-  const { account, currentAccount, profile, data, connect, busy, toggleMilestone, notify } = useWeb3();
+  const { account, currentAccount, profile, data, toggleMilestone, notify } = useWeb3();
   const [selected, setSelected] = useState(null);
   const projects = data.projects.filter((project) => sameAddress(project.owner, currentAccount));
   const totalFunded = projects.reduce((sum, project) => sum + project.funded, 0);
@@ -90,23 +90,7 @@ export default function ScholarDashboard() {
               </div>
             </div>
             <div className="col-lg-4">
-              <div className="card border-0 h-100">
-                <div className="card-header">Your profile</div>
-                <div className="card-body p-4 text-center">
-                  <Avatar name={profile?.name || "Scholar"} size="lg" />
-                  <h5 className="mt-3 mb-1">{profile?.name || "Scholar"}</h5>
-                  <p className="small text-muted">{profile?.email || "No email on file"}</p>
-                  <div className="sf-divider" />
-                  <p className="small text-muted mb-0">
-                    Keep your milestones up to date so investors can follow your progress.
-                  </p>
-                  {!profile && (
-                    <button className="btn btn-primary btn-sm mt-3" onClick={() => connect("scholar")} disabled={busy}>
-                      Create profile
-                    </button>
-                  )}
-                </div>
-              </div>
+              <ProfileCard profile={profile} role="scholar" account={account} />
             </div>
           </div>
 

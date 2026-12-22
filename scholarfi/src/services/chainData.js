@@ -9,6 +9,22 @@ export class ConfigurationError extends Error {
   }
 }
 
+const REQUEST_TIMEOUT_MS = 15_000;
+
+// Reuse one ethers provider for the injected wallet. Creating a new
+// Web3Provider for every request attaches new listeners each time and triggers
+// MetaMask "MaxListenersExceededWarning" messages during onboarding.
+let cachedProvider = null;
+let cachedEthereum = null;
+const getProvider = (message = "Connect a wallet to continue.") => {
+  if (!window.ethereum) throw new Error(message);
+  if (!cachedProvider || cachedEthereum !== window.ethereum) {
+    cachedEthereum = window.ethereum;
+    cachedProvider = new ethers.providers.Web3Provider(window.ethereum);
+  }
+  return cachedProvider;
+};
+
 const requireApi = () => {
   if (!API_BASE_URL) throw new ConfigurationError("REACT_APP_API_BASE_URL is not configured.");
   return API_BASE_URL;
@@ -26,15 +42,38 @@ const asArray = (value) => {
   return [];
 };
 
-const walletAuthHeaders = async (address) => {
-  if (!window.ethereum) throw new Error("Connect a wallet to sign this request.");
-  const provider = new ethers.providers.Web3Provider(window.ethereum);
+const canonicalize = (value) => {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    return Object.keys(value)
+      .sort()
+      .reduce((result, key) => {
+        result[key] = canonicalize(value[key]);
+        return result;
+      }, {});
+  }
+  return value;
+};
+
+const canonicalBody = (body) => JSON.stringify(canonicalize(body ?? {}));
+
+const walletAuthHeaders = async (address, { method, path, body }) => {
+  const provider = getProvider("Connect a wallet to sign this request.");
   const signer = provider.getSigner();
   const signerAddress = await signer.getAddress();
   if (signerAddress.toLowerCase() !== address.toLowerCase()) {
     throw new Error("The connected wallet does not match the active account.");
   }
-  const statement = `ScholarFi request\nAddress: ${address}\nIssued at: ${new Date().toISOString()}`;
+
+  const bodyHash = ethers.utils.keccak256(ethers.utils.toUtf8Bytes(canonicalBody(body)));
+  const statement = [
+    "ScholarFi request",
+    `Address: ${address}`,
+    `Method: ${method}`,
+    `Path: ${path}`,
+    `Body: ${bodyHash}`,
+    `Issued at: ${new Date().toISOString()}`,
+  ].join("\n");
   const signature = await signer.signMessage(statement);
   // HTTP header values cannot contain newlines, so send the signed text as base64.
   return {
@@ -44,28 +83,55 @@ const walletAuthHeaders = async (address) => {
   };
 };
 
-const apiRequest = async (path, { method = "GET", body, authAddress, headers = {} } = {}) => {
+const fetchWithTimeout = async (url, options) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw new Error("The ScholarFi API did not respond in time. Please try again.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const apiRequest = async (path, { method = "GET", body, authAddress, signPath, headers = {} } = {}) => {
   requireApi();
   const requestHeaders = { Accept: "application/json", ...headers };
   if (body) requestHeaders["Content-Type"] = "application/json";
-  if (authAddress) Object.assign(requestHeaders, await walletAuthHeaders(authAddress));
+  if (authAddress) {
+    Object.assign(
+      requestHeaders,
+      await walletAuthHeaders(authAddress, { method, path: signPath || path, body })
+    );
+  }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetchWithTimeout(`${API_BASE_URL}${path}`, {
     method,
     headers: requestHeaders,
     body: body ? JSON.stringify(body) : undefined,
   });
 
-  if (!response.ok) throw new Error(`ScholarFi API ${method} ${path} failed (${response.status}).`);
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const payload = await response.json();
+      if (payload?.error?.message) detail = `: ${payload.error.message}`;
+    } catch (error) {
+      /* non-JSON error response */
+    }
+    throw new Error(`ScholarFi API ${method} ${path} failed (${response.status})${detail}`);
+  }
   if (response.status === 204) return null;
   return response.json();
 };
 
 const writeContract = async (key, method, args = [], value = null) => {
   const address = requireContract(key);
-  if (!window.ethereum) throw new Error("Connect a wallet to submit this transaction.");
-
-  const provider = new ethers.providers.Web3Provider(window.ethereum);
+  const provider = getProvider("Connect a wallet to submit this transaction.");
   const network = await provider.getNetwork();
   if (network.chainId !== CHAIN_ID) {
     throw new Error(`Switch your wallet to chain ${CHAIN_ID} before continuing.`);
@@ -79,18 +145,32 @@ const writeContract = async (key, method, args = [], value = null) => {
   return receipt.transactionHash;
 };
 
-export const getSnapshot = async () => {
-  const [projects, users, investments, messages, requests] = await Promise.all([
+const sameAddress = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
+
+export const getSnapshot = async (address = "") => {
+  const query = encodeURIComponent(address);
+  const signedRead = (path) =>
+    address
+      ? apiRequest(`${path}?address=${query}`, { authAddress: address, signPath: path }).catch(() => [])
+      : Promise.resolve([]);
+  const ownProfile = address ? apiRequest("/users/me", { authAddress: address }).catch(() => null) : Promise.resolve(null);
+
+  const [projects, users, investments, messages, requests, own] = await Promise.all([
     apiRequest("/projects"),
     apiRequest("/users"),
     apiRequest("/investments"),
-    apiRequest("/messages"),
-    apiRequest("/requests"),
+    signedRead("/messages"),
+    signedRead("/requests"),
+    ownProfile,
   ]);
+
+  const publicUsers = asArray(users).map((user) =>
+    own && sameAddress(user.address, own.address) ? { ...user, ...own } : user
+  );
 
   return {
     projects: asArray(projects),
-    users: asArray(users),
+    users: publicUsers,
     investments: asArray(investments),
     messages: asArray(messages),
     requests: asArray(requests),
@@ -98,11 +178,11 @@ export const getSnapshot = async () => {
 };
 
 export const registerUser = async ({ address, name, email, role }) => {
-  await writeContract("registry", "register", []);
+  const txHash = await writeContract("registry", "register", []);
   return apiRequest("/users", {
     method: "POST",
     authAddress: address,
-    body: { address, name, email, role },
+    body: { address, name, email, role, txHash },
   });
 };
 

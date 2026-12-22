@@ -15,6 +15,7 @@ const unauthorized = (message) => new HttpError(401, "UNAUTHORIZED", message);
 const forbidden = (message) => new HttpError(403, "FORBIDDEN", message);
 const notFound = (message) => new HttpError(404, "NOT_FOUND", message);
 const conflict = (message) => new HttpError(409, "CONFLICT", message);
+const unavailable = (message) => new HttpError(503, "SERVICE_UNAVAILABLE", message);
 
 const notFoundHandler = (req, res, next) => {
   next(notFound(`Unknown endpoint: ${req.method} ${req.originalUrl}`));
@@ -39,14 +40,15 @@ const errorHandler = (err, req, res, next) => {
     status = 413;
     code = "PAYLOAD_TOO_LARGE";
     message = "The request body is too large.";
-  } else if (err?.code === "SQLITE_CONSTRAINT_UNIQUE") {
+  } else if (err?.code === "23505" || err?.code === "SQLITE_CONSTRAINT_UNIQUE") {
     status = 409;
     code = "CONFLICT";
     message = "A record with this identifier already exists.";
   }
 
-  if (status >= 500) {
-    console.error("[scholarfi-api]", err);
+  if (status >= 500 && status !== 503) {
+    // Do not log raw pg errors: they can contain connection details.
+    console.error("[scholarfi-api] internal error", { code: err?.code || "INTERNAL" });
   }
 
   const body = { error: { code, message } };
@@ -63,6 +65,7 @@ module.exports = {
   forbidden,
   notFound,
   conflict,
+  unavailable,
   asyncHandler,
   notFoundHandler,
   errorHandler,

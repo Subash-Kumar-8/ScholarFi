@@ -13,8 +13,7 @@ const address = z
 const txHash = z
   .string()
   .trim()
-  .regex(/^0x[a-fA-F0-9]{64}$/, "Enter a valid transaction hash.")
-  .optional();
+  .regex(/^0x[a-fA-F0-9]{64}$/, "Enter a valid transaction hash.");
 
 const positiveAmount = z.number().finite().positive().max(1_000_000_000);
 
@@ -30,6 +29,7 @@ const schemas = {
     name: z.string().trim().min(1).max(80),
     email: z.string().trim().email().max(200),
     role: z.enum(["scholar", "investor"]),
+    txHash,
   }),
   project: z.object({
     owner: address,

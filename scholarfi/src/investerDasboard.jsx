@@ -1,11 +1,11 @@
 import React, { useState } from "react";
 import { useWeb3 } from "./Web3Context";
 import { projectProgress, sameAddress } from "./utils";
-import { AppNav, Avatar, EmptyState, Modal, PageHeader, ProgressBar, StatCard } from "./UI";
+import { AppNav, Avatar, EmptyState, Modal, PageHeader, ProfileCard, ProgressBar, StatCard } from "./UI";
 import "./Styles/investerDasboard.css";
 
 export default function InvestorDashboard() {
-  const { currentAccount, profile, data, sendMessage, notify } = useWeb3();
+  const { account, currentAccount, profile, data, sendMessage, notify } = useWeb3();
   const [selected, setSelected] = useState(null);
   const [message, setMessage] = useState("");
   const [version, setVersion] = useState(0);
@@ -63,7 +63,7 @@ export default function InvestorDashboard() {
                       <Avatar name={scholar.name} />
                       <div className="flex-grow-1">
                         <div className="fw-semibold">{scholar.name}</div>
-                        <div className="small text-muted">{scholar.email}</div>
+                        <div className="small text-muted">Message through ScholarFi</div>
                       </div>
                       <button className="btn btn-outline-primary btn-sm" onClick={() => openChat(scholar)}>
                         Message
@@ -77,7 +77,8 @@ export default function InvestorDashboard() {
             </div>
           </div>
         </div>
-        <div className="col-lg-7">
+        <div className="col-lg-7 d-flex flex-column gap-4">
+          <ProfileCard profile={profile} role="investor" account={account} />
           <div className="card border-0 h-100">
             <div className="card-header">
               {selectedScholar ? `${selectedScholar.name}'s progress` : "Select a scholar"}

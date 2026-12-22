@@ -67,13 +67,31 @@ export const DEMO_ENABLED =
 
 export const REQUIRED_CONTRACTS = ["registry", "pitch", "funding"];
 
+const ADDRESS_PATTERN = /^0x[a-fA-F0-9]{40}$/;
+const isLocalUrl = (url) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url);
+
 export const getConfigIssues = () => {
   if (DEMO_ENABLED) return [];
 
   const issues = [];
-  if (!API_BASE_URL) issues.push("Set REACT_APP_API_BASE_URL to your ScholarFi backend URL.");
+  if (!API_BASE_URL) {
+    issues.push("Set REACT_APP_API_BASE_URL to your ScholarFi backend URL.");
+  } else if (env.NODE_ENV === "production" && !API_BASE_URL.startsWith("https://") && !isLocalUrl(API_BASE_URL)) {
+    issues.push("The production API URL must use HTTPS.");
+  }
+
   REQUIRED_CONTRACTS.forEach((key) => {
-    if (!CONTRACT_ADDRESSES[key]) issues.push(`Set the deployed ${key} contract address.`);
+    const addressValue = CONTRACT_ADDRESSES[key];
+    if (!addressValue) issues.push(`Set the deployed ${key} contract address.`);
+    else if (!ADDRESS_PATTERN.test(addressValue)) issues.push(`The ${key} contract address is invalid.`);
   });
+
+  if (networkKey === "sepolia" && CHAIN_ID !== NETWORKS.sepolia.chainId) {
+    issues.push("REACT_APP_CHAIN_ID must be 11142220 for the bundled Sepolia deployment.");
+  }
+  if (networkKey === "mainnet" && CHAIN_ID === NETWORKS.mainnet.chainId &&
+      CONTRACT_ADDRESSES.registry === CONTRACT_DEFAULTS.registry) {
+    issues.push("Mainnet requires explicit mainnet contract address overrides.");
+  }
   return issues;
 };

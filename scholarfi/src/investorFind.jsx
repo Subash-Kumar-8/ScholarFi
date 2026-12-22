@@ -46,7 +46,7 @@ export default function InvestorFind() {
                       <Avatar name={investor.name} />
                       <div className="flex-grow-1">
                         <div className="fw-semibold">{investor.name}</div>
-                        <div className="small text-muted">{investor.email}</div>
+                        <div className="small text-muted">Request funding through ScholarFi</div>
                       </div>
                       <button className="btn btn-outline-primary btn-sm" onClick={() => handleRequest(investor.address)}>
                         Request funding

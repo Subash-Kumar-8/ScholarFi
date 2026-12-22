@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useWeb3 } from "./Web3Context";
 import { Avatar, PageHeader } from "./UI";
@@ -8,6 +8,7 @@ const COPY = {
   scholar: {
     eyebrow: "Scholar onboarding · step 2 of 2",
     title: "Create your scholar profile",
+    updateTitle: "Update your scholar profile",
     subtitle: "Tell the community who you are. Your wallet is your sign-in.",
     dashboard: "/scholarDashboard",
     otherTo: "/investorSignup",
@@ -16,6 +17,7 @@ const COPY = {
   investor: {
     eyebrow: "Investor onboarding · step 2 of 2",
     title: "Create your investor profile",
+    updateTitle: "Update your investor profile",
     subtitle: "Set up your profile to start funding research on Celo.",
     dashboard: "/investordashboard",
     otherTo: "/scholarSignup",
@@ -26,8 +28,23 @@ const COPY = {
 export default function SignupPage({ role = "scholar" }) {
   const copy = COPY[role];
   const navigate = useNavigate();
-  const { account, profile, busy, connect, signup } = useWeb3();
-  const [form, setForm] = useState({ name: profile?.name || "", email: profile?.email || "", terms: false });
+  const { currentAccount, profile, busy, connect, signup, notify } = useWeb3();
+  const [form, setForm] = useState({
+    name: profile?.name || "",
+    email: profile?.email || "",
+    terms: Boolean(profile),
+  });
+  const [formError, setFormError] = useState("");
+
+  useEffect(() => {
+    if (!profile) return;
+    setForm((previous) => ({
+      ...previous,
+      name: previous.name || profile.name || "",
+      email: previous.email || profile.email || "",
+      terms: true,
+    }));
+  }, [profile]);
 
   const handleChange = (event) => {
     const { name, value, checked, type } = event.target;
@@ -36,17 +53,24 @@ export default function SignupPage({ role = "scholar" }) {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    setFormError("");
     try {
       await signup({ name: form.name.trim(), email: form.email.trim(), role, terms: form.terms });
       navigate(copy.dashboard);
     } catch (error) {
-      console.error("Profile creation failed:", error);
+      const message = error?.message || "Your profile could not be saved. Please try again.";
+      setFormError(message);
+      notify(message, "danger");
     }
   };
 
   return (
     <>
-      <PageHeader eyebrow={copy.eyebrow} title={copy.title} subtitle={copy.subtitle} />
+      <PageHeader
+        eyebrow={copy.eyebrow}
+        title={profile ? copy.updateTitle : copy.title}
+        subtitle={copy.subtitle}
+      />
       <div className="row justify-content-center">
         <div className="col-lg-7 col-xl-6">
           <div className="card border-0">
@@ -64,7 +88,7 @@ export default function SignupPage({ role = "scholar" }) {
                 the details below.
               </div>
 
-              {!account && (
+              {!currentAccount && (
                 <div className="alert alert-warning d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-2">
                   <span className="small mb-0">Connect a wallet before creating your profile.</span>
                   <button
@@ -77,6 +101,8 @@ export default function SignupPage({ role = "scholar" }) {
                   </button>
                 </div>
               )}
+
+              {formError && <div className="alert alert-danger py-2 small">{formError}</div>}
 
               <form onSubmit={handleSubmit}>
                 <div className="mb-3">
@@ -119,14 +145,14 @@ export default function SignupPage({ role = "scholar" }) {
                     I agree to the <Link to="/terms">Terms &amp; conditions</Link>.
                   </label>
                 </div>
-                <button className="btn btn-sf-gold w-100" type="submit" disabled={busy || !account}>
-                  {busy ? "Saving…" : "Create account"}
+                <button className="btn btn-sf-gold w-100" type="submit" disabled={busy || !currentAccount}>
+                  {busy ? "Saving…" : profile ? "Save profile" : "Create profile"}
                 </button>
               </form>
 
               <div className="sf-divider" />
               <p className="small text-muted mb-0">
-                Already have a profile?{" "}
+                Need a different role?{" "}
                 <Link to={copy.otherTo}>{copy.otherText}</Link>
               </p>
             </div>

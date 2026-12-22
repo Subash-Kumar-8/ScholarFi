@@ -1,7 +1,6 @@
 import React from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useWeb3 } from "./Web3Context";
-import { sameAddress } from "./utils";
 import { Avatar, PageHeader } from "./UI";
 import "./Styles/CreateWallet.css";
 
@@ -16,7 +15,6 @@ const CONTENT = {
       "Request funding from a global investor network",
     ],
     next: "/scholarSignup",
-    dashboard: "/scholarDashboard",
     otherLabel: "Ready to fund research instead?",
     otherTo: "/investorJoin",
     otherText: "Join as an investor",
@@ -31,7 +29,6 @@ const CONTENT = {
       "Follow milestone progress in real time",
     ],
     next: "/investorSignup",
-    dashboard: "/investordashboard",
     otherLabel: "Need funding for your own research?",
     otherTo: "/scholarJoin",
     otherText: "Join as a scholar",
@@ -41,13 +38,14 @@ const CONTENT = {
 export default function JoinPage({ role = "scholar" }) {
   const content = CONTENT[role];
   const navigate = useNavigate();
-  const { connect, busy, mode, account, data } = useWeb3();
+  const { connect, busy, mode, account } = useWeb3();
 
   const handleConnect = async () => {
     const result = await connect(role);
     if (!result.ok) return;
-    const registered = data.users.some((user) => sameAddress(user.address, result.account));
-    navigate(registered ? content.dashboard : content.next);
+    // Always continue to the profile form: a connected wallet only sets the
+    // role, while the profile is created by submitting name and email.
+    navigate(content.next);
   };
 
   return (

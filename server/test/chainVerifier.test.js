@@ -1,0 +1,162 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { Wallet, utils } = require("ethers");
+const { createChainVerifier } = require("../src/chainVerifier");
+const { SEPOLIA_CONTRACTS } = require("../src/config");
+
+const wallet = new Wallet(`0x${"1".repeat(64)}`);
+const config = { chainId: 11142220, contracts: SEPOLIA_CONTRACTS };
+
+const PITCH_EVENT =
+  "event ProjectPitched(uint256 indexed id, string name, string description, string githubLink, address indexed owner, uint256 timestamp)";
+const FUNDING_EVENT = "event ProjectFunded(uint256 indexed projectId, address indexed funder, uint256 amount)";
+const REGISTRY_READ = "function isUserRegistered(address user) view returns (bool)";
+
+const encodedLog = (signature, values, to) => {
+  const iface = new utils.Interface([signature]);
+  const event = iface.getEvent(Object.keys(iface.events)[0]);
+  const encoded = iface.encodeEventLog(event, values);
+  return {
+    address: to,
+    topics: encoded.topics,
+    data: encoded.data,
+  };
+};
+
+const makeProvider = ({ to, logs = [], registered = true, chainId = 11142220, status = 1 }) => ({
+  getTransaction: async () => ({ from: wallet.address, to }),
+  getTransactionReceipt: async () => ({
+    status,
+    from: wallet.address,
+    to,
+    blockNumber: 123,
+    logs,
+  }),
+  getNetwork: async () => ({ chainId }),
+  call: async () => new utils.Interface([REGISTRY_READ]).encodeFunctionResult("isUserRegistered", [registered]),
+});
+
+test("project proof parses the on-chain pitch and returns its 1-based id", async () => {
+  const body = {
+    name: "Open Climate Data",
+    description: "A public dataset for climate research.",
+    githubLink: "https://github.com/example/climate",
+  };
+  const logs = [
+    encodedLog(
+      PITCH_EVENT,
+      [4, body.name, body.description, body.githubLink, wallet.address, 1234],
+      SEPOLIA_CONTRACTS.pitch
+    ),
+  ];
+  const verifier = createChainVerifier({
+    config,
+    provider: makeProvider({ to: SEPOLIA_CONTRACTS.pitch, logs }),
+  });
+
+  const proof = await verifier.verify("project", {
+    txHash: `0x${"a".repeat(64)}`,
+    wallet: wallet.address,
+    body,
+  });
+  assert.deepEqual(proof, { chainProjectId: 4 });
+});
+
+test("project proof rejects metadata that differs from the chain event", async () => {
+  const logs = [
+    encodedLog(
+      PITCH_EVENT,
+      [1, "Different name", "Description", "", wallet.address, 1234],
+      SEPOLIA_CONTRACTS.pitch
+    ),
+  ];
+  const verifier = createChainVerifier({
+    config,
+    provider: makeProvider({ to: SEPOLIA_CONTRACTS.pitch, logs }),
+  });
+
+  await assert.rejects(
+    verifier.verify("project", {
+      txHash: `0x${"b".repeat(64)}`,
+      wallet: wallet.address,
+      body: { name: "Expected", description: "Description", githubLink: "" },
+    }),
+    /does not match/i
+  );
+});
+
+test("investment proof checks the project id, funder and exact wei amount", async () => {
+  const logs = [
+    encodedLog(
+      FUNDING_EVENT,
+      [2, wallet.address, utils.parseEther("0.5")],
+      SEPOLIA_CONTRACTS.funding
+    ),
+  ];
+  const verifier = createChainVerifier({
+    config,
+    provider: makeProvider({ to: SEPOLIA_CONTRACTS.funding, logs }),
+  });
+
+  await verifier.verify("investment", {
+    txHash: `0x${"c".repeat(64)}`,
+    wallet: wallet.address,
+    body: { projectId: 2, amount: 0.5 },
+  });
+
+  await assert.rejects(
+    verifier.verify("investment", {
+      txHash: `0x${"d".repeat(64)}`,
+      wallet: wallet.address,
+      body: { projectId: 2, amount: 0.6 },
+    }),
+    /does not match/i
+  );
+});
+
+test("registry proof checks on-chain registration state", async () => {
+  const verifier = createChainVerifier({
+    config,
+    provider: makeProvider({ to: SEPOLIA_CONTRACTS.registry }),
+  });
+  await verifier.verify("user", { txHash: `0x${"e".repeat(64)}`, wallet: wallet.address });
+
+  const notRegistered = createChainVerifier({
+    config,
+    provider: makeProvider({ to: SEPOLIA_CONTRACTS.registry, registered: false }),
+  });
+  await assert.rejects(
+    notRegistered.verify("user", { txHash: `0x${"f".repeat(64)}`, wallet: wallet.address }),
+    /not registered/i
+  );
+});
+
+test("proof rejects receipts from the wrong contract or a reverted transaction", async () => {
+  const wrongContract = createChainVerifier({
+    config,
+    provider: makeProvider({ to: SEPOLIA_CONTRACTS.registry }),
+  });
+  await assert.rejects(
+    wrongContract.verify("project", {
+      txHash: `0x${"0".repeat(64)}`,
+      wallet: wallet.address,
+      body: { name: "x", description: "y", githubLink: "" },
+    }),
+    /wrong contract/i
+  );
+
+  const reverted = createChainVerifier({
+    config,
+    provider: makeProvider({ to: SEPOLIA_CONTRACTS.pitch, status: 0 }),
+  });
+  await assert.rejects(
+    reverted.verify("project", {
+      txHash: `0x${"9".repeat(64)}`,
+      wallet: wallet.address,
+      body: { name: "x", description: "y", githubLink: "" },
+    }),
+    /not successful/i
+  );
+});

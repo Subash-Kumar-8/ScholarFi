@@ -94,6 +94,14 @@ export default function AppShell() {
       </nav>
 
       <main className="container-xl py-4 flex-grow-1">
+        {account && !profile && (
+          <div className="alert alert-warning py-2 small mb-4">
+            Your wallet is connected, but your profile is not complete.{" "}
+            <Link className="fw-semibold" to={role === "investor" ? "/investorSignup" : "/scholarSignup"}>
+              Create your profile →
+            </Link>
+          </div>
+        )}
         <Outlet />
       </main>
 

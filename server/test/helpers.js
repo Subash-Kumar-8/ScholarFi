@@ -1,29 +1,49 @@
 "use strict";
 
 const { Wallet } = require("ethers");
+const { newDb } = require("pg-mem");
 const { createApp } = require("../src/app");
+const { bodyHash } = require("../src/auth");
+const { applyMigrations } = require("../src/db");
 const { loadConfig } = require("../src/config");
-const { createDb } = require("../src/db");
 
 const scholar = new Wallet(`0x${"1".repeat(64)}`);
 const investor = new Wallet(`0x${"2".repeat(64)}`);
 const stranger = new Wallet(`0x${"3".repeat(64)}`);
 
-const makeApp = () => {
-  const db = createDb(":memory:");
+const makeApp = async ({ config: configOverrides = {}, verifier } = {}) => {
+  const memory = newDb({ autoCreateForeignKeyIndices: true });
+  const { Pool } = memory.adapters.createPg();
+  const db = new Pool();
+  await applyMigrations(db);
+
   const config = {
     ...loadConfig({}),
     corsOrigin: "*",
     signatureMaxAgeMs: 300_000,
     rateLimitWrites: 1000,
     rateLimitWindowMs: 900_000,
+    ...configOverrides,
   };
-  return { app: createApp({ db, config }), db };
+  return {
+    app: createApp({ db, config, verifier }),
+    db,
+    close: () => db.end(),
+  };
 };
 
-const signHeaders = async (wallet, { issuedAt, address = wallet.address, statement: override } = {}) => {
+const signHeaders = async (wallet, { issuedAt, address = wallet.address, statement: override, scope } = {}) => {
   const issued = issuedAt || new Date().toISOString();
-  const statement = override || `ScholarFi request\nAddress: ${address}\nIssued at: ${issued}`;
+  const lines = ["ScholarFi request", `Address: ${address}`];
+  if (scope) {
+    lines.push(
+      `Method: ${scope.method}`,
+      `Path: ${scope.path}`,
+      `Body: ${bodyHash(scope.body)}`
+    );
+  }
+  lines.push(`Issued at: ${issued}`);
+  const statement = override || lines.join("\n");
   const signature = await wallet.signMessage(statement);
   return {
     "X-Wallet-Address": address,
@@ -33,5 +53,14 @@ const signHeaders = async (wallet, { issuedAt, address = wallet.address, stateme
 };
 
 const asBodyAddress = (wallet) => wallet.address.toLowerCase();
+const txHash = (seed) => `0x${seed.repeat(64).slice(0, 64)}`;
 
-module.exports = { makeApp, signHeaders, asBodyAddress, scholar, investor, stranger };
+module.exports = {
+  makeApp,
+  signHeaders,
+  asBodyAddress,
+  txHash,
+  scholar,
+  investor,
+  stranger,
+};

@@ -1,15 +1,18 @@
 import React, { useEffect } from "react";
 import { Link } from "react-router-dom";
+import { shortAddress } from "./utils";
 
 export const NAV_ITEMS = {
   scholar: [
     { key: "dashboard", label: "Dashboard", to: "/scholarDashboard" },
+    { key: "profile", label: "Profile", to: "/scholarSignup" },
     { key: "projects", label: "My Projects", to: "/scholarproject" },
     { key: "investors", label: "Find Investors", to: "/findinvestor" },
     { key: "wallet", label: "Wallet", to: "/scholarmetamask" },
   ],
   investor: [
     { key: "dashboard", label: "Dashboard", to: "/investordashboard" },
+    { key: "profile", label: "Profile", to: "/investorSignup" },
     { key: "investments", label: "Invested Projects", to: "/investedprojects" },
     { key: "fund", label: "Fund Scholars", to: "/fundscholar" },
     { key: "wallet", label: "Wallet", to: "/investormetamask" },
@@ -110,6 +113,26 @@ export function Avatar({ name, size = "md" }) {
     >
       {initials}
     </span>
+  );
+}
+
+export function ProfileCard({ profile, role = "scholar", account }) {
+  const label = role === "scholar" ? "Scholar" : "Investor";
+  const profilePath = role === "scholar" ? "/scholarSignup" : "/investorSignup";
+  return (
+    <div className="card border-0 h-100">
+      <div className="card-header">Your profile</div>
+      <div className="card-body p-4 text-center">
+        <Avatar name={profile?.name || label} size="lg" />
+        <h5 className="mt-3 mb-1">{profile?.name || `No ${label.toLowerCase()} profile yet`}</h5>
+        <p className="small text-muted mb-2">{profile?.email || "Add your name and email to complete your profile."}</p>
+        {account && <p className="small text-muted mb-3">{shortAddress(account)}</p>}
+        <div className="sf-divider" />
+        <Link className="btn btn-primary btn-sm mt-3" to={profilePath}>
+          {profile ? "Edit profile" : "Create profile"}
+        </Link>
+      </div>
+    </div>
   );
 }
 

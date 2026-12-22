@@ -5,6 +5,8 @@ export const SCHOLAR_DEMO = "0x1111111111111111111111111111111111111111";
 export const INVESTOR_DEMO = "0x2222222222222222222222222222222222222222";
 
 const seed = () => ({
+  // DEMO_ACCOUNT is intentionally not seeded as a user. Joining in demo mode
+  // must go through profile creation instead of inheriting a sample identity.
   users: [
     { address: SCHOLAR_DEMO, name: "Jayabalakumaran", email: "jayabalakumaran@scholarfi.demo", role: "scholar" },
     { address: "0x3333333333333333333333333333333333333333", name: "Scholar ABC", email: "scholarabc@scholarfi.demo", role: "scholar" },

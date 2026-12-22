@@ -22,17 +22,30 @@ Development and test environments use demo mode by default. To force demo mode i
 REACT_APP_ENABLE_DEMO=true npm run build
 ```
 
-The production backend lives in [`server/`](./server) — an Express + SQLite API with wallet-signature
+The production backend lives in [`server/`](./server) — an Express + PostgreSQL API with wallet-signature
 authorization. Run it locally with:
 
 ```bash
 cd server
-npm install
-cp .env.example .env
-npm start
+docker compose up --build
 ```
 
+This repo is also linked to Neon. `neon init` writes the database variables to the repo-root
+`.env.local`, which the API loads automatically on startup.
+
 Production builds disable demo data unless `REACT_APP_ENABLE_DEMO=true` is explicitly set.
+
+### Profile onboarding
+
+Joining connects a wallet and sets the preferred role, then always opens the profile form. The profile is
+only created after submitting a name, email and terms acceptance:
+
+- **Scholar:** `/scholarJoin` → `/scholarSignup` → `/scholarDashboard`
+- **Investor:** `/investorJoin` → `/investorSignup` → `/investordashboard`
+
+In demo mode the demo wallet starts without a profile, so the form must be completed before the dashboard
+shows a name. In production the form submits a wallet-signed request plus the on-chain registration
+transaction hash; the API stores the profile off-chain and verifies the receipt.
 
 ---
 
@@ -68,6 +81,25 @@ Optional overrides:
 
 If required production variables are missing, the app shows a **Configuration required** screen instead of silently displaying mock data.
 
+### Backend production settings
+
+Set these on the API host (see [`server/.env.example`](./server/.env.example)):
+
+```env
+NODE_ENV=production
+CORS_ORIGIN=https://scholarfi.example.com
+DATABASE_URL=postgres://user:password@postgres-host:5432/scholarfi
+DATABASE_SSL=true
+CHAIN_ID=11142220
+RPC_URL=https://forno.celo-sepolia.celo-testnet.org
+REQUIRE_SCOPED_SIGNATURE=true
+REQUIRE_CHAIN_PROOF=true
+```
+
+`CORS_ORIGIN` is mandatory in production. `REQUIRE_SCOPED_SIGNATURE` binds each wallet signature to one
+method, path and body; `REQUIRE_CHAIN_PROOF` verifies the transaction receipt, contract, sender and
+event before storing a profile, pitch or pledge.
+
 ### Backend API
 
 The production frontend expects a backend at `REACT_APP_API_BASE_URL` with these endpoints:
@@ -92,10 +124,21 @@ Write requests include signed wallet headers:
 ```text
 X-Wallet-Address: 0x...
 X-Wallet-Signature: 0x...
-X-Wallet-Statement: ScholarFi request\nAddress: 0x...\nIssued at: ...
+X-Wallet-Statement: <base64 of the statement below>
 ```
 
-The backend must recover the signer address from the statement and signature before accepting a write. Names and emails are sent to the backend, never written to a public chain.
+```text
+ScholarFi request
+Address: 0x...
+Method: POST
+Path: /projects
+Body: 0x<keccak256 of the canonically sorted JSON body>
+Issued at: 2026-01-01T00:00:00.000Z
+```
+
+The backend recovers the signer, checks expiry and replay protection, verifies the statement scope, then
+verifies the on-chain receipt for profile, pitch and pledge writes. Names and emails are sent to the
+backend, never written to a public chain.
 
 ---
 
@@ -121,8 +164,8 @@ Helper functions live in `src/utils.js`; Bootstrap theme tokens live in `src/Sty
 | Investor directory, funding requests and messaging | ✅ |
 | Responsive Bootstrap UI with a consistent theme | ✅ |
 | Production mode with config validation and signed API writes | ✅ |
-| Backend API with signed writes and SQLite persistence | ✅ in `server/` |
-| Deployed Celo contracts | ⚙️ Supply addresses via env vars |
+| Backend API with scoped signatures, receipt verification and PostgreSQL | ✅ in `server/` |
+| Deployed Celo Sepolia contracts and bundled ABIs | ✅ |
 
 ---
 
@@ -142,6 +185,8 @@ The test suite runs in demo mode, so no backend is needed.
 ## Deployment
 
 `npm run build` outputs `scholarfi/build/`. Deploy that folder to any static host. Because routing uses `BrowserRouter`, configure an SPA fallback so paths such as `/scholarDashboard` serve `index.html`.
+Netlify uses the included `scholarfi/public/_redirects`; on other hosts add an equivalent rewrite or a
+custom `404.html` fallback. Terminate HTTPS and keep `REACT_APP_API_BASE_URL` on the same scheme.
 
 ---
 
@@ -149,8 +194,10 @@ The test suite runs in demo mode, so no backend is needed.
 
 - Never store passwords, emails or private keys on-chain.
 - Demo-mode data is public only to the local browser; clear `scholarfi.data.v1` in browser storage to reset it.
-- Production writes require wallet signatures and on-chain confirmation.
-- Testnet CELO has no monetary value. Use a reviewed contract deployment before handling real funds.
+- Production writes require action-scoped wallet signatures and verified on-chain receipts.
+- Restrict backend CORS to the exact frontend origin and keep the RPC endpoint available.
+- Testnet CELO has no monetary value. Use a reviewed contract deployment and add confirmation-depth
+  checks before handling real funds.
 
 ## License
 

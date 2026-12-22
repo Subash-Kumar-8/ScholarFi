@@ -5,14 +5,20 @@ const express = require("express");
 const helmet = require("helmet");
 const { rateLimit } = require("express-rate-limit");
 const { createWalletAuth } = require("./auth");
+const { createPgRateLimitStore } = require("./rateLimit");
 const { createStore } = require("./store");
 const { createRouter } = require("./routes");
 const { notFoundHandler, errorHandler } = require("./errors");
 
-const createApp = ({ db, config, version = "1.0.0" }) => {
+const createApp = ({ db, config, version = "1.0.0", verifier }) => {
   const store = createStore(db);
-  const walletAuth = createWalletAuth({ store, maxAgeMs: config.signatureMaxAgeMs });
-  const router = createRouter({ store, walletAuth, version });
+  const rateLimitStore = createPgRateLimitStore({ db });
+  const walletAuth = createWalletAuth({
+    store,
+    maxAgeMs: config.signatureMaxAgeMs,
+    requireScopedSignature: config.requireScopedSignature,
+  });
+  const router = createRouter({ store, walletAuth, version, config, verifier });
 
   const app = express();
   app.disable("x-powered-by");
@@ -37,6 +43,7 @@ const createApp = ({ db, config, version = "1.0.0" }) => {
 
   app.use(
     rateLimit({
+      store: rateLimitStore,
       windowMs: config.rateLimitWindowMs,
       limit: config.rateLimitWrites,
       standardHeaders: "draft-7",
@@ -55,6 +62,7 @@ const createApp = ({ db, config, version = "1.0.0" }) => {
   app.use(errorHandler);
 
   app.locals.store = store;
+  app.locals.rateLimitStore = rateLimitStore;
   return app;
 };
 
