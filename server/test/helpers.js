@@ -13,6 +13,19 @@ const stranger = new Wallet(`0x${"3".repeat(64)}`);
 
 const makeApp = async ({ config: configOverrides = {}, verifier } = {}) => {
   const memory = newDb({ autoCreateForeignKeyIndices: true });
+  // pg-mem lacks sequence helpers used by Postgres startup and explicit-ID inserts.
+  memory.public.registerFunction({
+    name: "pg_get_serial_sequence",
+    args: ["text", "text"],
+    returns: "text",
+    implementation: (table, column) => `${table}_${column}_seq`,
+  });
+  memory.public.registerFunction({
+    name: "setval",
+    args: ["text", "bigint", "boolean"],
+    returns: "bigint",
+    implementation: () => 1,
+  });
   const { Pool } = memory.adapters.createPg();
   const db = new Pool();
   await applyMigrations(db);

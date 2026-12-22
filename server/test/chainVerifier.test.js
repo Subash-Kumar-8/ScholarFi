@@ -12,7 +12,16 @@ const config = { chainId: 11142220, contracts: SEPOLIA_CONTRACTS };
 const PITCH_EVENT =
   "event ProjectPitched(uint256 indexed id, string name, string description, string githubLink, address indexed owner, uint256 timestamp)";
 const FUNDING_EVENT = "event ProjectFunded(uint256 indexed projectId, address indexed funder, uint256 amount)";
+const REGISTRY_EVENT = "event UserRegistered(address user)";
 const REGISTRY_READ = "function isUserRegistered(address user) view returns (bool)";
+const PITCH_READ = "function projectCount() view returns (uint256)";
+const FUNDING_READ = "function pitch() view returns (address)";
+
+const CALL_IFACES = {
+  registered: new utils.Interface([REGISTRY_READ]),
+  projectCount: new utils.Interface([PITCH_READ]),
+  pitch: new utils.Interface([FUNDING_READ]),
+};
 
 const encodedLog = (signature, values, to) => {
   const iface = new utils.Interface([signature]);
@@ -25,8 +34,16 @@ const encodedLog = (signature, values, to) => {
   };
 };
 
-const makeProvider = ({ to, logs = [], registered = true, chainId = 11142220, status = 1 }) => ({
-  getTransaction: async () => ({ from: wallet.address, to }),
+const makeProvider = ({
+  to,
+  logs = [],
+  registered = true,
+  chainId = 11142220,
+  status = 1,
+  connectedPitch = SEPOLIA_CONTRACTS.pitch,
+  projectCount = 5,
+}) => ({
+  getTransaction: async () => ({ from: wallet.address, to, chainId }),
   getTransactionReceipt: async () => ({
     status,
     from: wallet.address,
@@ -35,8 +52,27 @@ const makeProvider = ({ to, logs = [], registered = true, chainId = 11142220, st
     logs,
   }),
   getNetwork: async () => ({ chainId }),
-  call: async () => new utils.Interface([REGISTRY_READ]).encodeFunctionResult("isUserRegistered", [registered]),
+  getBlockNumber: async () => 130,
+  call: async ({ data }) => {
+    const selector = String(data || "").slice(0, 10);
+
+    if (selector === CALL_IFACES.registered.getSighash("isUserRegistered")) {
+      return CALL_IFACES.registered.encodeFunctionResult("isUserRegistered", [registered]);
+    }
+    if (selector === CALL_IFACES.pitch.getSighash("pitch")) {
+      return CALL_IFACES.pitch.encodeFunctionResult("pitch", [connectedPitch]);
+    }
+    if (selector === CALL_IFACES.projectCount.getSighash("projectCount")) {
+      return CALL_IFACES.projectCount.encodeFunctionResult("projectCount", [projectCount]);
+    }
+
+    throw new Error(`Unexpected contract call: ${selector}`);
+  },
 });
+
+const REGISTRATION_LOGS = [
+  encodedLog(REGISTRY_EVENT, [wallet.address], SEPOLIA_CONTRACTS.registry),
+];
 
 test("project proof parses the on-chain pitch and returns its 1-based id", async () => {
   const body = {
@@ -87,6 +123,34 @@ test("project proof rejects metadata that differs from the chain event", async (
   );
 });
 
+test("project proof rejects on-chain ids beyond the database integer range", async () => {
+  const body = {
+    name: "Open Climate Data",
+    description: "A public dataset for climate research.",
+    githubLink: "https://github.com/example/climate",
+  };
+  const logs = [
+    encodedLog(
+      PITCH_EVENT,
+      [String(Number.MAX_SAFE_INTEGER + 1), body.name, body.description, body.githubLink, wallet.address, 1234],
+      SEPOLIA_CONTRACTS.pitch
+    ),
+  ];
+  const verifier = createChainVerifier({
+    config,
+    provider: makeProvider({ to: SEPOLIA_CONTRACTS.pitch, logs }),
+  });
+
+  await assert.rejects(
+    verifier.verify("project", {
+      txHash: `0x${"1".repeat(64)}`,
+      wallet: wallet.address,
+      body,
+    }),
+    /exceeds the supported database ID range/i
+  );
+});
+
 test("investment proof checks the project id, funder and exact wei amount", async () => {
   const logs = [
     encodedLog(
@@ -100,10 +164,15 @@ test("investment proof checks the project id, funder and exact wei amount", asyn
     provider: makeProvider({ to: SEPOLIA_CONTRACTS.funding, logs }),
   });
 
-  await verifier.verify("investment", {
+  const proof = await verifier.verify("investment", {
     txHash: `0x${"c".repeat(64)}`,
     wallet: wallet.address,
     body: { projectId: 2, amount: 0.5 },
+  });
+  assert.deepEqual(proof, {
+    projectId: "2",
+    investor: wallet.address,
+    amountWei: utils.parseEther("0.5").toString(),
   });
 
   await assert.rejects(
@@ -116,16 +185,42 @@ test("investment proof checks the project id, funder and exact wei amount", asyn
   );
 });
 
+test("investment proof rejects a funding contract wired to another pitch contract", async () => {
+  const verifier = createChainVerifier({
+    config,
+    provider: makeProvider({
+      to: SEPOLIA_CONTRACTS.funding,
+      connectedPitch: wallet.address,
+    }),
+  });
+
+  await assert.rejects(
+    verifier.verify("investment", {
+      txHash: `0x${"2".repeat(64)}`,
+      wallet: wallet.address,
+      body: { projectId: 2, amount: 0.5 },
+    }),
+    /unexpected pitch contract/i
+  );
+});
+
 test("registry proof checks on-chain registration state", async () => {
   const verifier = createChainVerifier({
     config,
-    provider: makeProvider({ to: SEPOLIA_CONTRACTS.registry }),
+    provider: makeProvider({
+      to: SEPOLIA_CONTRACTS.registry,
+      logs: REGISTRATION_LOGS,
+    }),
   });
   await verifier.verify("user", { txHash: `0x${"e".repeat(64)}`, wallet: wallet.address });
 
   const notRegistered = createChainVerifier({
     config,
-    provider: makeProvider({ to: SEPOLIA_CONTRACTS.registry, registered: false }),
+    provider: makeProvider({
+      to: SEPOLIA_CONTRACTS.registry,
+      logs: REGISTRATION_LOGS,
+      registered: false,
+    }),
   });
   await assert.rejects(
     notRegistered.verify("user", { txHash: `0x${"f".repeat(64)}`, wallet: wallet.address }),
@@ -157,6 +252,6 @@ test("proof rejects receipts from the wrong contract or a reverted transaction",
       wallet: wallet.address,
       body: { name: "x", description: "y", githubLink: "" },
     }),
-    /not successful/i
+    /transaction failed/i
   );
 });

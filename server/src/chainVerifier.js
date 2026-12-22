@@ -252,7 +252,11 @@ const createChainVerifier = ({ config, provider }) => {
 
     // Your current PostgreSQL store uses a SERIAL integer project ID.
     // Reject IDs that cannot safely be represented by JavaScript.
-    if (chainId.gt(Number.MAX_SAFE_INTEGER)) {
+    // ethers v5's BigNumber.from throws on MAX_SAFE_INTEGER as a number,
+    // so compare against its decimal string form.
+    const maxSafeId = BigNumber.from(String(Number.MAX_SAFE_INTEGER));
+
+    if (chainId.gt(maxSafeId)) {
       throw badRequest(
         "The on-chain project ID exceeds the supported database ID range."
       );

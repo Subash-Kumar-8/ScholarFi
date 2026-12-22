@@ -43,6 +43,30 @@ const claimTransactionProof = async (
 ) => {
   if (!txHash) return true;
 
+  // Pre-check also keeps replay detection accurate on lightweight PG
+  // emulators; the atomic insert below enforces it on real PostgreSQL.
+  const prior = await client.query(
+    `SELECT kind, record_key
+     FROM transaction_proofs
+     WHERE tx_hash = $1`,
+    [txHash]
+  );
+
+  if (prior.rows.length) {
+    const proof = prior.rows[0];
+
+    if (
+      proof.kind !== kind ||
+      proof.record_key !== String(recordKey)
+    ) {
+      throw badRequest(
+        "This transaction hash has already been used for another operation."
+      );
+    }
+
+    return false;
+  }
+
   const inserted = await client.query(
     `INSERT INTO transaction_proofs
        (tx_hash, kind, record_key, created_at)
@@ -200,29 +224,10 @@ const createStore = (db) => {
     txHash,
   }) =>
     withTransaction(db, async (client) => {
-      if (txHash) {
-        const claimed = await claimTransactionProof(client, {
-          txHash,
-          kind: "user",
-          recordKey: address.toLowerCase(),
-        });
-
-        if (!claimed) {
-          const existing = await client.query(
-            "SELECT * FROM users WHERE address = $1",
-            [address]
-          );
-
-          if (!existing.rows.length) {
-            throw badRequest(
-              "The registration transaction was already used, but its user record is missing."
-            );
-          }
-
-          return mapUser(existing.rows[0]);
-        }
-      }
-
+      // A registration transaction can backfill and later update the same
+      // wallet's profile. On-chain proof is verified by the chain verifier
+      // (event.user === wallet) and replay is blocked by signature consumption,
+      // so the tx hash must not be burned here like a one-time record write.
       const now = Date.now();
 
       const { rows } = await client.query(
@@ -298,12 +303,8 @@ const createStore = (db) => {
             );
           }
 
-          await claimTransactionProof(client, {
-            txHash,
-            kind: "project",
-            recordKey: row.id,
-          });
-
+          // The existing project row with this tx hash already proves
+          // idempotency; do not re-claim the proof under a different key.
           return {
             project: await loadProject(client, row.id),
             created: false,
@@ -706,6 +707,14 @@ const createStore = (db) => {
       "DELETE FROM used_signatures WHERE expires_at < $1",
       [Date.now()]
     );
+
+    // Pre-check also keeps replay protection accurate on lightweight PG
+    // emulators; the atomic upsert below enforces it on real PostgreSQL.
+    const existing = await db.query(
+      "SELECT 1 FROM used_signatures WHERE signature_hash = $1",
+      [signatureHash]
+    );
+    if (existing.rows.length) return false;
 
     const { rows } = await db.query(
       `INSERT INTO used_signatures (signature_hash, expires_at)
