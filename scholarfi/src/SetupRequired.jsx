@@ -22,7 +22,7 @@ export default function SetupRequired({ issues = [] }) {
                 </ul>
               </div>
               <p className="small text-muted mb-0">
-                See <code>.env.example</code> and the README for the full list of variables and API endpoints.
+                See the README for the full list of variables and API endpoints.
               </p>
             </div>
           </div>
