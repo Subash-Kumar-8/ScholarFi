@@ -18,24 +18,31 @@ interface IPitch {
 
 /// @title ScholarFiFunding
 /// @notice Holds CELO pledges keyed by the numeric project id used by the API.
-/// @dev Deploy on Celo Sepolia with the ProjectPitch address as the constructor
-///      argument. A zero address makes the deployer the fallback withdrawer.
+/// @dev Deploy on Celo Sepolia with a non-zero ProjectPitch address as the
+///      constructor argument. Only the owner reported by that pitch contract
+///      for a project may withdraw that project's funds; the deployer has no
+///      privileged withdrawal role.
 contract ScholarFiFunding {
+    /// @notice Address that deployed this contract. Kept for read compatibility
+    ///         only; it has no special permissions.
     address public immutable owner;
     IPitch public immutable pitch;
 
+    /// @notice Remaining withdrawable CELO for a project, in wei.
+    ///         Decreased when the project owner withdraws.
     mapping(uint256 => uint256) public totalFunding;
+
+    /// @notice Lifetime CELO pledged by `_funder` to `_projectId`, in wei.
+    ///         Accumulates on every fundProject() call and is never decreased
+    ///         by withdrawals; it is a contribution history, not a withdrawable
+    ///         balance. Use totalFunding / getProjectFunding for available funds.
     mapping(uint256 => mapping(address => uint256)) public contributions;
 
     event ProjectFunded(uint256 indexed projectId, address indexed funder, uint256 amount);
     event FundsWithdrawn(uint256 indexed projectId, address indexed recipient, uint256 amount);
 
-    modifier onlyOwner() {
-        require(msg.sender == owner, "ScholarFiFunding: owner only");
-        _;
-    }
-
     constructor(address _pitchAddress) {
+        require(_pitchAddress != address(0), "ScholarFiFunding: pitch address required");
         owner = msg.sender;
         pitch = IPitch(_pitchAddress);
     }
@@ -53,13 +60,17 @@ contract ScholarFiFunding {
         return totalFunding[_projectId];
     }
 
-    /// @notice CELO pledged by one address to one project, in wei.
+    /// @notice Lifetime CELO pledged by one address to one project, in wei.
+    ///         Does not decrease when the project owner withdraws.
     function getContribution(uint256 _projectId, address _funder) external view returns (uint256) {
         return contributions[_projectId][_funder];
     }
 
-    /// @notice Withdraw pledged CELO. Only the pitch project's owner may do this.
-    /// @dev If the pitch lookup fails, the deployer may withdraw instead.
+    /// @notice Withdraw pledged CELO. Only the owner of the corresponding
+    ///         pitch project may withdraw that project's available funding.
+    /// @dev Reverts if the pitch contract cannot be queried or the project does
+    ///      not exist. Uses checks-effects-interactions ordering; a failed
+    ///      transfer reverts the entire transaction, restoring totalFunding.
     function withdraw(uint256 _projectId, address payable _recipient, uint256 _amount) external {
         require(_recipient != address(0), "ScholarFiFunding: invalid recipient");
         require(_amount > 0 && _amount <= totalFunding[_projectId], "ScholarFiFunding: invalid amount");
@@ -70,15 +81,7 @@ contract ScholarFiFunding {
         totalFunding[_projectId] -= _amount;
         emit FundsWithdrawn(_projectId, _recipient, _amount);
 
-        // Interaction last.
-        (bool sent, ) = _recipient.call{value: _amount}("");
-        require(sent, "ScholarFiFunding: transfer failed");
-    }
-
-    /// @notice Emergency withdrawal for the deployer when no pitch contract is configured.
-    function ownerWithdraw(address payable _recipient, uint256 _amount) external onlyOwner {
-        require(_recipient != address(0), "ScholarFiFunding: invalid recipient");
-        require(_amount > 0 && _amount <= address(this).balance, "ScholarFiFunding: invalid amount");
+        // Interaction last. A failed transfer reverts the state changes above.
         (bool sent, ) = _recipient.call{value: _amount}("");
         require(sent, "ScholarFiFunding: transfer failed");
     }
@@ -88,13 +91,16 @@ contract ScholarFiFunding {
         revert("ScholarFiFunding: use fundProject(projectId)");
     }
 
-    function _projectOwner(uint256 _projectId) internal view returns (address) {
-        if (address(pitch) == address(0)) return owner;
+    /// @dev Resolves the project owner from the configured pitch contract.
+    ///      Any lookup failure or missing project reverts; there is no deployer
+    ///      fallback.
+    function _projectOwner(uint256 _projectId) internal view returns (address projectOwner) {
+        require(address(pitch).code.length > 0, "ScholarFiFunding: unable to query pitch contract");
         try pitch.getProject(_projectId) returns (IPitch.Project memory project) {
-            if (project.owner != address(0)) return project.owner;
+            projectOwner = project.owner;
         } catch {
-            // Fall back to the deployer if the pitch contract cannot be queried.
+            revert("ScholarFiFunding: unable to query pitch contract");
         }
-        return owner;
+        require(projectOwner != address(0), "ScholarFiFunding: project does not exist");
     }
 }

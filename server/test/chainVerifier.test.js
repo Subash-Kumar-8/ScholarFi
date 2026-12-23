@@ -42,33 +42,38 @@ const makeProvider = ({
   status = 1,
   connectedPitch = SEPOLIA_CONTRACTS.pitch,
   projectCount = 5,
-}) => ({
-  getTransaction: async () => ({ from: wallet.address, to, chainId }),
-  getTransactionReceipt: async () => ({
+  wait,
+}) => {
+  const receipt = {
     status,
     from: wallet.address,
     to,
     blockNumber: 123,
     logs,
-  }),
-  getNetwork: async () => ({ chainId }),
-  getBlockNumber: async () => 130,
-  call: async ({ data }) => {
-    const selector = String(data || "").slice(0, 10);
+  };
 
-    if (selector === CALL_IFACES.registered.getSighash("isUserRegistered")) {
-      return CALL_IFACES.registered.encodeFunctionResult("isUserRegistered", [registered]);
-    }
-    if (selector === CALL_IFACES.pitch.getSighash("pitch")) {
-      return CALL_IFACES.pitch.encodeFunctionResult("pitch", [connectedPitch]);
-    }
-    if (selector === CALL_IFACES.projectCount.getSighash("projectCount")) {
-      return CALL_IFACES.projectCount.encodeFunctionResult("projectCount", [projectCount]);
-    }
+  return {
+    getTransaction: async () => ({ from: wallet.address, to, chainId, wait }),
+    getTransactionReceipt: async () => receipt,
+    getNetwork: async () => ({ chainId }),
+    getBlockNumber: async () => 130,
+    call: async ({ data }) => {
+      const selector = String(data || "").slice(0, 10);
 
-    throw new Error(`Unexpected contract call: ${selector}`);
-  },
-});
+      if (selector === CALL_IFACES.registered.getSighash("isUserRegistered")) {
+        return CALL_IFACES.registered.encodeFunctionResult("isUserRegistered", [registered]);
+      }
+      if (selector === CALL_IFACES.pitch.getSighash("pitch")) {
+        return CALL_IFACES.pitch.encodeFunctionResult("pitch", [connectedPitch]);
+      }
+      if (selector === CALL_IFACES.projectCount.getSighash("projectCount")) {
+        return CALL_IFACES.projectCount.encodeFunctionResult("projectCount", [projectCount]);
+      }
+
+      throw new Error(`Unexpected contract call: ${selector}`);
+    },
+  };
+};
 
 const REGISTRATION_LOGS = [
   encodedLog(REGISTRY_EVENT, [wallet.address], SEPOLIA_CONTRACTS.registry),
@@ -254,4 +259,155 @@ test("proof rejects receipts from the wrong contract or a reverted transaction",
     }),
     /transaction failed/i
   );
+});
+
+test("registry proof accepts an idempotent re-registration with no UserRegistered event", async () => {
+  const verifier = createChainVerifier({
+    config,
+    provider: makeProvider({ to: SEPOLIA_CONTRACTS.registry, logs: [] }),
+  });
+
+  await verifier.verify("user", {
+    txHash: `0x${"3".repeat(64)}`,
+    wallet: wallet.address,
+  });
+});
+
+test("registry proof rejects missing on-chain registration even when events are absent", async () => {
+  const verifier = createChainVerifier({
+    config,
+    provider: makeProvider({
+      to: SEPOLIA_CONTRACTS.registry,
+      logs: [],
+      registered: false,
+    }),
+  });
+
+  await assert.rejects(
+    verifier.verify("user", {
+      txHash: `0x${"4".repeat(64)}`,
+      wallet: wallet.address,
+    }),
+    /not registered on-chain/i
+  );
+});
+
+test("registry proof rejects a registration event for another wallet or multiple events", async () => {
+  const other = new Wallet(`0x${"5".repeat(64)}`);
+  const mismatched = createChainVerifier({
+    config,
+    provider: makeProvider({
+      to: SEPOLIA_CONTRACTS.registry,
+      logs: [
+        encodedLog(REGISTRY_EVENT, [other.address], SEPOLIA_CONTRACTS.registry),
+      ],
+    }),
+  });
+  await assert.rejects(
+    mismatched.verify("user", {
+      txHash: `0x${"6".repeat(64)}`,
+      wallet: wallet.address,
+    }),
+    /event does not belong to the connected wallet/i
+  );
+
+  const duplicated = createChainVerifier({
+    config,
+    provider: makeProvider({
+      to: SEPOLIA_CONTRACTS.registry,
+      logs: [
+        ...REGISTRATION_LOGS,
+        ...REGISTRATION_LOGS,
+      ],
+    }),
+  });
+  await assert.rejects(
+    duplicated.verify("user", {
+      txHash: `0x${"7".repeat(64)}`,
+      wallet: wallet.address,
+    }),
+    /multiple UserRegistered events/i
+  );
+});
+
+test("registry proof enforces tx hash, chain, sender, contract, status and receipt wait", async () => {
+  const verifier = createChainVerifier({
+    config,
+    provider: makeProvider({ to: SEPOLIA_CONTRACTS.registry, logs: [] }),
+  });
+
+  await assert.rejects(
+    verifier.verify("user", { txHash: "not-a-hash", wallet: wallet.address }),
+    /Invalid transaction hash/i
+  );
+
+  const wrongChain = createChainVerifier({
+    config,
+    provider: makeProvider({
+      to: SEPOLIA_CONTRACTS.registry,
+      chainId: 42220,
+    }),
+  });
+  await assert.rejects(
+    wrongChain.verify("user", {
+      txHash: `0x${"8".repeat(64)}`,
+      wallet: wallet.address,
+    }),
+    /different network|does not match/i
+  );
+
+  const failed = createChainVerifier({
+    config,
+    provider: makeProvider({
+      to: SEPOLIA_CONTRACTS.registry,
+      status: 0,
+    }),
+  });
+  await assert.rejects(
+    failed.verify("user", {
+      txHash: `0x${"1".repeat(63)}1`,
+      wallet: wallet.address,
+    }),
+    /transaction failed/i
+  );
+
+  // ethers v5 TransactionResponse.wait() throws on a reverted receipt;
+  // verification should still surface a clear failure error.
+  const revertedWait = createChainVerifier({
+    config,
+    provider: makeProvider({
+      to: SEPOLIA_CONTRACTS.registry,
+      status: 0,
+      wait: async () => {
+        const error = new Error("transaction failed");
+        error.code = "CALL_EXCEPTION";
+        throw error;
+      },
+    }),
+  });
+  await assert.rejects(
+    revertedWait.verify("user", {
+      txHash: `0x${"2".repeat(64)}`,
+      wallet: wallet.address,
+    }),
+    /transaction failed/i
+  );
+
+  const awaitingReceipt = createChainVerifier({
+    config,
+    provider: makeProvider({
+      to: SEPOLIA_CONTRACTS.registry,
+      wait: async () => ({
+        status: 1,
+        from: wallet.address,
+        to: SEPOLIA_CONTRACTS.registry,
+        blockNumber: 123,
+        logs: [],
+      }),
+    }),
+  });
+  await awaitingReceipt.verify("user", {
+    txHash: `0x${"a".repeat(64)}`,
+    wallet: wallet.address,
+  });
 });

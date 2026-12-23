@@ -23,11 +23,17 @@ const NETWORKS = {
   },
 };
 
-const networkKey = clean(env.REACT_APP_NETWORK) || (clean(env.REACT_APP_CHAIN_ID) === "42220" ? "mainnet" : "sepolia");
-const baseNetwork = NETWORKS[networkKey] || NETWORKS.sepolia;
-const configuredChainId = Number(clean(env.REACT_APP_CHAIN_ID));
+const rawNetwork = clean(env.REACT_APP_NETWORK).toLowerCase();
+const rawChainId = clean(env.REACT_APP_CHAIN_ID);
+const parsedChainId = rawChainId ? Number(rawChainId) : null;
 
-export const CHAIN_ID = Number.isFinite(configuredChainId) && configuredChainId > 0 ? configuredChainId : baseNetwork.chainId;
+// Resolve the network explicitly so the chain ID, RPC URL, and explorer URL
+// always describe the same network. A conflicting REACT_APP_CHAIN_ID is
+// reported by getConfigIssues() rather than silently overriding the selection.
+const networkKey = rawNetwork || (parsedChainId === NETWORKS.mainnet.chainId ? "mainnet" : "sepolia");
+const baseNetwork = NETWORKS[networkKey] || NETWORKS.sepolia;
+
+export const CHAIN_ID = baseNetwork.chainId;
 
 export const CHAIN_PARAMS = {
   chainId: `0x${CHAIN_ID.toString(16)}`,
@@ -40,7 +46,9 @@ export const CHAIN_PARAMS = {
 // Local dev defaults to the API started by `npm start` in server/. Production
 // builds still require REACT_APP_API_BASE_URL explicitly.
 const DEV_API_BASE_URL = "http://localhost:4000";
-const configuredApiUrl = clean(env.REACT_APP_API_BASE_URL);
+// Accept both REACT_APP_API_BASE_URL (existing configuration) and
+// REACT_APP_API_URL as an alias for the ScholarFi backend.
+const configuredApiUrl = clean(env.REACT_APP_API_BASE_URL) || clean(env.REACT_APP_API_URL);
 export const API_BASE_URL = (
   configuredApiUrl || (env.NODE_ENV === "production" ? "" : DEV_API_BASE_URL)
 ).replace(/\/$/, "");
@@ -70,10 +78,41 @@ export const REQUIRED_CONTRACTS = ["registry", "pitch", "funding"];
 const ADDRESS_PATTERN = /^0x[a-fA-F0-9]{40}$/;
 const isLocalUrl = (url) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url);
 
-export const getConfigIssues = () => {
-  if (DEMO_ENABLED) return [];
+const wrongNetworkUrl = (url, network) => {
+  const value = String(url || "").toLowerCase();
+  if (!value) return false;
+  return network === "sepolia"
+    ? /forno\.celo\.org|celoscan\.io/.test(value)
+    : /forno\.celo-sepolia|celo-sepolia\.blockscout\.com/.test(value);
+};
 
+export const getConfigIssues = () => {
   const issues = [];
+
+  if (rawNetwork && !NETWORKS[rawNetwork]) {
+    issues.push("REACT_APP_NETWORK must be sepolia or mainnet.");
+  }
+  if (rawChainId && (!Number.isInteger(parsedChainId) || parsedChainId <= 0)) {
+    issues.push("REACT_APP_CHAIN_ID must be a positive integer.");
+  }
+  if (
+    rawNetwork && NETWORKS[rawNetwork] && rawChainId &&
+    Number.isInteger(parsedChainId) &&
+    parsedChainId !== NETWORKS[rawNetwork].chainId
+  ) {
+    issues.push(
+      `REACT_APP_CHAIN_ID must be ${NETWORKS[rawNetwork].chainId} for REACT_APP_NETWORK=${rawNetwork}.`
+    );
+  }
+  if (wrongNetworkUrl(clean(env.REACT_APP_RPC_URL), networkKey)) {
+    issues.push("REACT_APP_RPC_URL does not match the selected network.");
+  }
+  if (wrongNetworkUrl(clean(env.REACT_APP_EXPLORER_URL), networkKey)) {
+    issues.push("REACT_APP_EXPLORER_URL does not match the selected network.");
+  }
+
+  if (DEMO_ENABLED) return issues;
+
   if (!API_BASE_URL) {
     issues.push("Set REACT_APP_API_BASE_URL to your ScholarFi backend URL.");
   } else if (env.NODE_ENV === "production" && !API_BASE_URL.startsWith("https://") && !isLocalUrl(API_BASE_URL)) {
@@ -86,10 +125,7 @@ export const getConfigIssues = () => {
     else if (!ADDRESS_PATTERN.test(addressValue)) issues.push(`The ${key} contract address is invalid.`);
   });
 
-  if (networkKey === "sepolia" && CHAIN_ID !== NETWORKS.sepolia.chainId) {
-    issues.push("REACT_APP_CHAIN_ID must be 11142220 for the bundled Sepolia deployment.");
-  }
-  if (networkKey === "mainnet" && CHAIN_ID === NETWORKS.mainnet.chainId &&
+  if (networkKey === "mainnet" &&
       CONTRACT_ADDRESSES.registry === CONTRACT_DEFAULTS.registry) {
     issues.push("Mainnet requires explicit mainnet contract address overrides.");
   }

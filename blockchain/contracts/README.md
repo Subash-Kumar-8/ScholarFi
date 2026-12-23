@@ -33,8 +33,8 @@ Matching `.abi.json` files are included for each contract.
 
 Remix also lists `IPitch` from `ScholarFiFunding.sol`. It is an interface, so it has no bytecode and
 shows "This contract may be abstract…" — ignore it. Always select `ScholarFiFunding` in the contract
-dropdown. Bytecode sizes after compilation: registry 1448, pitch 11654, signup 5694, funding 11124 bytes;
-`IPitch` is 0 bytes.
+dropdown. Bytecode sizes after compiling with solc 0.8.26: registry 724, pitch 5827, signup 2847,
+funding 5441 bytes; `IPitch` is 0 bytes.
 
 ## Configure the frontend
 
@@ -62,12 +62,37 @@ ABIs are bundled. After changing files in `../addresses/` or `../abis/`, copy th
 
 ## Notes
 
-- `ScholarFiRegistry.register()` is idempotent, so profile updates work.
+- `ScholarFiRegistry.register()` is idempotent: `UserRegistered` is emitted only on the first
+  registration. The backend verifies `isUserRegistered(wallet)`, so profile updates work without a new
+  event.
 - `ScholarFiPitch` uses 1-based project IDs, matching the backend's auto-increment IDs and the funding
   contract.
-- `ScholarFiFunding` holds CELO until the project owner (reported by the pitch contract) withdraws. If
-  the pitch lookup fails, the deployer is the fallback. Plain transfers are rejected.
-- `ScholarFiSignup` stores emails publicly on-chain and is not used by the production flow; deploy it
-  only if you need parity with the old frontend. Do not use it with real personal data.
+- `ScholarFiFunding` requires a non-zero pitch address in its constructor and holds CELO until the
+  owner reported by that pitch contract withdraws. There is no deployer emergency withdrawal and no
+  pitch-lookup fallback: if the pitch contract cannot be queried or the project does not exist,
+  withdrawals revert. `totalFunding` is the remaining withdrawable balance; `contributions` /
+  `getContribution` record lifetime pledges per funder and never decrease on withdrawal. Plain
+  transfers are rejected.
+- `ScholarFiSignup` stores names and emails publicly on-chain and is not used by the production flow;
+  deploy it only if you need parity with the old frontend. Never use real personal data with it.
 - Verify and publish each contract on Blockscout after deployment so the ABI and source are public.
 - Get a security review before using any of these with real funds.
+
+## Redeploying `ScholarFiFunding.sol`
+
+Editing this source file does **not** change an already-deployed contract. The currently deployed
+funding contract on Celo Sepolia still contains `ownerWithdraw()` and the deployer fallback, so a new
+deployment is required to apply the security fixes:
+
+1. In Remix on **Celo Sepolia (chain ID `11142220`)**, compile `ScholarFiFunding.sol` with solc
+   `0.8.26` and deploy with the existing `ScholarFiPitch` address
+   `0x767C7bBBA4AB2aC2f01E53c3Fb9A9bdb7861aA71` as the constructor argument.
+2. Verify the new contract on <https://celo-sepolia.blockscout.com> and confirm `pitch()` returns the
+   pitch address above.
+3. Only after the new address is verified, update the funding address in
+   `blockchain/addresses/ScholarFiFunding.js`, `scholarfi/src/Contract/deployment/addresses/ScholarFiFunding.js`,
+   the `FUNDING_CONTRACT` / `REACT_APP_FUNDING_CONTRACT` environment settings (if overridden), and
+   rebuild/redeploy the frontend.
+4. Any CELO already pledged to the old funding contract remains in the old contract; it cannot be
+   migrated automatically. Move pledges manually with the approval of the project owners before
+   switching addresses.

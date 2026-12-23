@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ethers } from "ethers";
 import { CHAIN_ID, CHAIN_PARAMS, DEMO_ENABLED, getConfigIssues } from "./config";
 import * as demoData from "./demoData";
@@ -7,6 +7,8 @@ import { sameAddress } from "./utils";
 
 const Web3Context = createContext(null);
 const EMPTY_SNAPSHOT = { projects: [], users: [], investments: [], messages: [], requests: [] };
+const WAKING_MESSAGE = "Waking up ScholarFi server. Please wait...";
+const RETRYING_MESSAGE = "Server is taking longer than expected. Retrying...";
 
 const saved = (key) => {
   try {
@@ -46,7 +48,10 @@ export function Web3Provider({ children }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [toast, setToast] = useState(null);
+  const [apiStatus, setApiStatus] = useState(null);
   const [snapshot, setSnapshot] = useState(() => (DEMO_ENABLED ? demoData.getState() : EMPTY_SNAPSHOT));
+  const activeRequest = useRef(null);
+  const pendingApiRequests = useRef(0);
 
   const isDemo = mode === "demo";
   const currentAccount = account || (isDemo ? demoData.DEMO_ACCOUNT : "");
@@ -57,18 +62,77 @@ export function Web3Provider({ children }) {
 
   const clearToast = useCallback(() => setToast(null), []);
 
-  const refresh = useCallback(async () => {
+  // Central API cold-start/retry indicator wired to the shared API client.
+  // Parallel snapshot requests are counted so the loading state stays active
+  // until every in-flight API request (including retry delays) has settled.
+  useEffect(() => {
+    chainData.setApiStatusHandler((status) => {
+      if (!status) return;
+      if (status.state === "waking") pendingApiRequests.current += 1;
+      if (status.state === "ok" || status.state === "error" || status.state === "cancelled") {
+        pendingApiRequests.current = Math.max(0, pendingApiRequests.current - 1);
+      }
+      if (pendingApiRequests.current === 0) {
+        setApiStatus(null);
+        return;
+      }
+      if (status.state === "waking" || status.state === "retrying") {
+        const message = status.state === "waking" ? WAKING_MESSAGE : RETRYING_MESSAGE;
+        setApiStatus({ message, attempt: status.attempt || 0, maxRetries: status.maxRetries || 3 });
+        setToast({ message, variant: "info", id: `api-${status.state}-${status.attempt || 0}` });
+      }
+    });
+    return () => {
+      pendingApiRequests.current = 0;
+      chainData.setApiStatusHandler(null);
+    };
+  }, []);
+
+  const beginRequest = useCallback(() => {
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    return controller;
+  }, []);
+
+  const endRequest = useCallback((controller) => {
+    if (activeRequest.current === controller) activeRequest.current = null;
+    pendingApiRequests.current = 0;
+    setApiStatus(null);
+  }, []);
+
+  const cancelRequest = useCallback(() => {
+    activeRequest.current?.abort();
+    activeRequest.current = null;
+    pendingApiRequests.current = 0;
+    setApiStatus(null);
+  }, []);
+
+  useEffect(() => () => activeRequest.current?.abort(), []);
+
+  const refresh = useCallback(async ({ signal } = {}) => {
+    const controller = signal ? null : beginRequest();
+    const activeSignal = signal || controller.signal;
+    if (controller) setBusy(true);
     setError("");
     try {
-      const next = isDemo ? demoData.getState() : await chainData.getSnapshot(account);
+      const next = isDemo ? demoData.getState() : await chainData.getSnapshot(account, { signal: activeSignal });
       setSnapshot(next);
     } catch (caught) {
+      if (caught?.code === "REQUEST_CANCELLED") return;
       setSnapshot(EMPTY_SNAPSHOT);
       const message = caught?.message || "ScholarFi data could not be loaded.";
       setError(message);
       notify(message, "danger");
+    } finally {
+      if (controller) {
+        setBusy(false);
+        endRequest(controller);
+      } else {
+        setApiStatus(null);
+      }
     }
-  }, [account, isDemo, notify]);
+  }, [account, beginRequest, endRequest, isDemo, notify]);
 
   useEffect(() => {
     refresh();
@@ -171,6 +235,7 @@ export function Web3Provider({ children }) {
   const signup = useCallback(
     async ({ name, email, role: nextRole, terms }) => {
       if (!terms) throw new Error("Please accept the terms and conditions.");
+      const controller = beginRequest();
       setBusy(true);
       setError("");
       try {
@@ -185,56 +250,66 @@ export function Web3Provider({ children }) {
 
         const user = activeIsDemo
           ? demoData.registerUser({ address: active, name, email, role: nextRole })
-          : await chainData.registerUser({ address: active, name, email, role: nextRole });
+          : await chainData.registerUser({ address: active, name, email, role: nextRole, signal: controller.signal });
 
         setAccount(active);
         setRole(nextRole);
         setProfile(user);
         persist("scholarfi.account", active);
         persist("scholarfi.role", nextRole);
-        await refresh();
+        await refresh({ signal: controller.signal });
         notify("Your ScholarFi profile is ready.");
         return user;
       } catch (caught) {
+        if (caught?.code === "REQUEST_CANCELLED") throw caught;
         const message = friendlyError(caught);
         setError(message);
         throw new Error(message);
       } finally {
         setBusy(false);
+        endRequest(controller);
       }
     },
-    [account, connect, isDemo, notify, refresh]
+    [account, beginRequest, connect, endRequest, isDemo, notify, refresh]
   );
 
   const pitchProject = useCallback(
     async (project) => {
+      const controller = beginRequest();
       setBusy(true);
       setError("");
       try {
         const payload = { ...project, owner: currentAccount, actor: currentAccount };
-        const savedProject = isDemo ? demoData.addProject(payload) : await chainData.addProject(payload);
-        await refresh();
+        const savedProject = isDemo
+          ? demoData.addProject(payload)
+          : await chainData.addProject({ ...payload, signal: controller.signal });
+        await refresh({ signal: controller.signal });
         notify("Project pitched successfully.");
         return savedProject;
       } catch (caught) {
+        if (caught?.code === "REQUEST_CANCELLED") throw caught;
         const message = friendlyError(caught);
         setError(message);
         throw new Error(message);
       } finally {
         setBusy(false);
+        endRequest(controller);
       }
     },
-    [currentAccount, isDemo, notify, refresh]
+    [beginRequest, currentAccount, endRequest, isDemo, notify, refresh]
   );
 
   const fundProject = useCallback(
     async ({ projectId, amount }) => {
+      const controller = beginRequest();
       setBusy(true);
       setError("");
       try {
         const payload = { projectId, investor: currentAccount, amount };
-        const investment = isDemo ? demoData.invest(payload) : await chainData.invest(payload);
-        await refresh();
+        const investment = isDemo
+          ? demoData.invest(payload)
+          : await chainData.invest({ ...payload, signal: controller.signal });
+        await refresh({ signal: controller.signal });
         notify(
           isDemo
             ? `Demo pledge of ${amount} CELO recorded in this browser.`
@@ -242,98 +317,120 @@ export function Web3Provider({ children }) {
         );
         return investment;
       } catch (caught) {
+        if (caught?.code === "REQUEST_CANCELLED") throw caught;
         const message = friendlyError(caught);
         setError(message);
         throw new Error(message);
       } finally {
         setBusy(false);
+        endRequest(controller);
       }
     },
-    [currentAccount, isDemo, notify, refresh]
+    [beginRequest, currentAccount, endRequest, isDemo, notify, refresh]
   );
 
   const addMilestone = useCallback(
     async ({ projectId, title }) => {
+      const controller = beginRequest();
       setBusy(true);
       setError("");
       try {
         const payload = { projectId, title, actor: currentAccount };
-        const project = isDemo ? demoData.addMilestone(payload) : await chainData.addMilestone(payload);
-        await refresh();
+        const project = isDemo
+          ? demoData.addMilestone(payload)
+          : await chainData.addMilestone({ ...payload, signal: controller.signal });
+        await refresh({ signal: controller.signal });
         notify("Milestone added.");
         return project;
       } catch (caught) {
+        if (caught?.code === "REQUEST_CANCELLED") throw caught;
         const message = friendlyError(caught);
         setError(message);
         throw new Error(message);
       } finally {
         setBusy(false);
+        endRequest(controller);
       }
     },
-    [currentAccount, isDemo, notify, refresh]
+    [beginRequest, currentAccount, endRequest, isDemo, notify, refresh]
   );
 
   const toggleMilestone = useCallback(
     async ({ projectId, milestoneId }) => {
+      const controller = beginRequest();
       setBusy(true);
       setError("");
       try {
         const payload = { projectId, milestoneId, actor: currentAccount };
-        const project = isDemo ? demoData.toggleMilestone(payload) : await chainData.toggleMilestone(payload);
-        await refresh();
+        const project = isDemo
+          ? demoData.toggleMilestone(payload)
+          : await chainData.toggleMilestone({ ...payload, signal: controller.signal });
+        await refresh({ signal: controller.signal });
         notify("Milestone status updated.");
         return project;
       } catch (caught) {
+        if (caught?.code === "REQUEST_CANCELLED") throw caught;
         const message = friendlyError(caught);
         setError(message);
         throw new Error(message);
       } finally {
         setBusy(false);
+        endRequest(controller);
       }
     },
-    [currentAccount, isDemo, notify, refresh]
+    [beginRequest, currentAccount, endRequest, isDemo, notify, refresh]
   );
 
   const sendMessage = useCallback(
     async ({ to, text }) => {
+      const controller = beginRequest();
       setBusy(true);
       setError("");
       try {
         const payload = { from: currentAccount, to, text };
-        const message = isDemo ? demoData.sendMessage(payload) : await chainData.sendMessage(payload);
-        await refresh();
+        const message = isDemo
+          ? demoData.sendMessage(payload)
+          : await chainData.sendMessage({ ...payload, signal: controller.signal });
+        await refresh({ signal: controller.signal });
         notify("Message sent.");
         return message;
       } catch (caught) {
+        if (caught?.code === "REQUEST_CANCELLED") throw caught;
         const message = friendlyError(caught);
         setError(message);
         throw new Error(message);
       } finally {
         setBusy(false);
+        endRequest(controller);
       }
     },
-    [currentAccount, isDemo, notify, refresh]
+    [beginRequest, currentAccount, endRequest, isDemo, notify, refresh]
   );
 
   const requestFunding = useCallback(
     async (to) => {
+      const controller = beginRequest();
       setBusy(true);
       setError("");
       try {
         const payload = { from: currentAccount, to };
-        const request = isDemo ? demoData.requestFunding(payload) : await chainData.requestFunding(payload);
-        await refresh();
+        const request = isDemo
+          ? demoData.requestFunding(payload)
+          : await chainData.requestFunding({ ...payload, signal: controller.signal });
+        await refresh({ signal: controller.signal });
         notify(isDemo ? "Funding request saved in demo mode." : "Funding request sent.");
         return request;
       } catch (caught) {
+        if (caught?.code === "REQUEST_CANCELLED") throw caught;
         const message = friendlyError(caught);
         setError(message);
         throw new Error(message);
       } finally {
         setBusy(false);
+        endRequest(controller);
       }
     },
-    [currentAccount, isDemo, notify, refresh]
+    [beginRequest, currentAccount, endRequest, isDemo, notify, refresh]
   );
 
   const disconnect = useCallback(() => {
@@ -360,10 +457,12 @@ export function Web3Provider({ children }) {
       busy,
       error,
       toast,
+      apiStatus,
       data: snapshot,
       isConnected: Boolean(account),
       notify,
       clearToast,
+      cancelRequest,
       connect,
       refresh,
       signup,
@@ -377,8 +476,9 @@ export function Web3Provider({ children }) {
     }),
     [
       mode, isDemo, account, currentAccount, chainId, role, profile, busy, error, toast,
-      snapshot, notify, clearToast, connect, refresh, signup, pitchProject, fundProject,
-      addMilestone, toggleMilestone, sendMessage, requestFunding, disconnect,
+      apiStatus, snapshot, notify, clearToast, cancelRequest, connect, refresh, signup,
+      pitchProject, fundProject, addMilestone, toggleMilestone, sendMessage, requestFunding,
+      disconnect,
     ]
   );
 

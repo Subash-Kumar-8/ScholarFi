@@ -113,6 +113,19 @@ const createChainVerifier = ({ config, provider }) => {
         provider.getTransactionReceipt(txHash),
         provider.getNetwork(),
       ]);
+
+      // Wait on the transaction's receipt handler when ethers provides one,
+      // so a transaction that is mined but not fully indexed is still settled.
+      if (transaction && typeof transaction.wait === "function") {
+        try {
+          receipt = (await transaction.wait()) || receipt;
+        } catch (error) {
+          // ethers v5 throws when a mined transaction reverted. Keep the
+          // original receipt so the explicit status check below returns a
+          // clear "transaction failed" error instead of a generic RPC error.
+          if (!receipt) throw error;
+        }
+      }
     } catch (error) {
       throw unavailable("Unable to verify the blockchain transaction.");
     }
@@ -172,26 +185,40 @@ const createChainVerifier = ({ config, provider }) => {
   };
 
   // Verify that the transaction actually registered this wallet.
+  // ScholarFiRegistry.register() is idempotent: UserRegistered is emitted only
+  // on the first registration. A repeated register() call (for example when a
+  // wallet updates its profile or resubmits a prior registration transaction)
+  // succeeds with no new event, so the authoritative proof is the registry's
+  // isUserRegistered(wallet) state after the transaction succeeds.
   const verifyUser = async ({ txHash, wallet }) => {
     const { receipt, contract } = await verifyReceipt(
       "user",
       { txHash, wallet }
     );
 
-    const event = findSingleEvent(
+    // A missing UserRegistered event is expected for idempotent
+    // re-registration, but any event present must belong to this wallet and
+    // there must never be more than one.
+    const events = findEvents(
       ifaces.registry,
       receipt,
       "UserRegistered",
       contract
     );
 
-    if (!sameAddress(event.user, wallet)) {
+    if (events.length > 1) {
+      throw badRequest(
+        "The transaction emitted multiple UserRegistered events."
+      );
+    }
+
+    if (events.length === 1 && !sameAddress(events[0].user, wallet)) {
       throw badRequest(
         "The registration event does not belong to the connected wallet."
       );
     }
 
-    // Confirm registration state at the transaction's block.
+    // Confirm registration state at the transaction's block (post-execution).
     try {
       const data = ifaces.registry.encodeFunctionData(
         "isUserRegistered",

@@ -18,7 +18,7 @@ function Brand() {
 }
 
 export default function AppShell() {
-  const { account, role, profile, mode, toast, clearToast, disconnect } = useWeb3();
+  const { account, role, profile, mode, toast, clearToast, disconnect, apiStatus, busy, cancelRequest } = useWeb3();
   const location = useLocation();
   const [expanded, setExpanded] = useState(false);
   const items = NAV_ITEMS[role] || NAV_ITEMS.public;
@@ -26,7 +26,8 @@ export default function AppShell() {
 
   useEffect(() => {
     setExpanded(false);
-  }, [location.pathname]);
+    cancelRequest();
+  }, [location.pathname, cancelRequest]);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -100,6 +101,15 @@ export default function AppShell() {
             <Link className="fw-semibold" to={role === "investor" ? "/investorSignup" : "/scholarSignup"}>
               Create your profile →
             </Link>
+          </div>
+        )}
+        {busy && apiStatus && (
+          <div className="alert alert-info d-flex align-items-center gap-3 mb-4" role="status" aria-live="polite">
+            <div className="spinner-border spinner-border-sm flex-shrink-0" aria-hidden="true" />
+            <span className="flex-grow-1">{apiStatus.message}</span>
+            <button type="button" className="btn btn-sm btn-outline-secondary" onClick={cancelRequest}>
+              Cancel
+            </button>
           </div>
         )}
         <Outlet />

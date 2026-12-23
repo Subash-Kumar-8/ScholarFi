@@ -10,6 +10,75 @@ export class ConfigurationError extends Error {
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_RETRIES = 3;
+const MIN_RETRY_DELAY_MS = 5_000;
+const MAX_RETRY_DELAY_MS = 10_000;
+const RETRYABLE_STATUS_CODES = new Set([502, 503, 504]);
+export const RETRY_CONFIG = {
+  maxRetries: MAX_RETRIES,
+  minDelayMs: MIN_RETRY_DELAY_MS,
+  maxDelayMs: MAX_RETRY_DELAY_MS,
+  retryableStatuses: Array.from(RETRYABLE_STATUS_CODES),
+};
+
+// Central API status listener used by the UI to show cold-start/retry messages.
+let apiStatusHandler = null;
+export const setApiStatusHandler = (handler) => {
+  apiStatusHandler = typeof handler === "function" ? handler : null;
+};
+const emitApiStatus = (status) => {
+  if (apiStatusHandler) apiStatusHandler(status);
+};
+
+const sleep = (ms, signal) =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      reject(createAbortError());
+    };
+    const cleanup = () => signal?.removeEventListener("abort", onAbort);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+const createAbortError = () => {
+  const error = new Error("The request was cancelled.");
+  error.name = "AbortError";
+  error.code = "REQUEST_CANCELLED";
+  return error;
+};
+
+const randomRetryDelay = () =>
+  MIN_RETRY_DELAY_MS + Math.floor(Math.random() * (MAX_RETRY_DELAY_MS - MIN_RETRY_DELAY_MS + 1));
+
+const isRetryableStatus = (status) => RETRYABLE_STATUS_CODES.has(status);
+
+const isRetryableNetworkError = (error) =>
+  error?.name === "AbortError"
+    ? false
+    : error instanceof TypeError ||
+      /network|failed to fetch|load failed|networkerror|econn|timeout/i.test(String(error?.message || ""));
+
+const isIdempotentWritePath = (method, path) => {
+  if (method !== "POST") return false;
+  const cleanPath = String(path || "").split("?")[0];
+  return cleanPath === "/users" || cleanPath === "/projects" || cleanPath === "/investments";
+};
+
+const isRetryableRequest = ({ method, path }) => {
+  const upper = String(method || "GET").toUpperCase();
+  if (upper === "GET" || upper === "HEAD" || upper === "OPTIONS") return true;
+  // Only retry write requests when their idempotency/duplicate safety is established.
+  return isIdempotentWritePath(upper, path);
+};
 
 // Reuse one ethers provider for the injected wallet. Creating a new
 // Web3Provider for every request attaches new listeners each time and triggers
@@ -83,50 +152,132 @@ const walletAuthHeaders = async (address, { method, path, body }) => {
   };
 };
 
-const fetchWithTimeout = async (url, options) => {
+const fetchWithTimeout = async (url, options, externalSignal) => {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timedOut = { value: false };
+  const timer = setTimeout(() => {
+    timedOut.value = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+
+  const onAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      throw createAbortError();
+    }
+    externalSignal.addEventListener("abort", onAbort, { once: true });
+  }
+
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } catch (error) {
     if (error?.name === "AbortError") {
-      throw new Error("The ScholarFi API did not respond in time. Please try again.");
+      if (externalSignal?.aborted) throw createAbortError();
+      if (timedOut.value) {
+        const timeoutError = new Error("The ScholarFi API did not respond in time.");
+        timeoutError.name = "TimeoutError";
+        timeoutError.code = "REQUEST_TIMEOUT";
+        timeoutError.retryable = true;
+        throw timeoutError;
+      }
+      throw createAbortError();
     }
     throw error;
   } finally {
     clearTimeout(timer);
+    externalSignal?.removeEventListener("abort", onAbort);
   }
 };
 
-const apiRequest = async (path, { method = "GET", body, authAddress, signPath, headers = {} } = {}) => {
+const buildHttpError = async (response, method, path) => {
+  let detail = "";
+  try {
+    const payload = await response.json();
+    if (payload?.error?.message) detail = `: ${payload.error.message}`;
+  } catch (error) {
+    /* non-JSON error response */
+  }
+  const err = new Error(`ScholarFi API ${method} ${path} failed (${response.status})${detail}`);
+  err.status = response.status;
+  err.retryable = isRetryableStatus(response.status);
+  return err;
+};
+
+export const apiRequest = async (path, { method = "GET", body, authAddress, signPath, headers = {}, signal } = {}) => {
   requireApi();
+  const upperMethod = String(method || "GET").toUpperCase();
+  const signedPath = signPath || path;
+  // Preserve the signed request statement across retries so the same authenticated
+  // request can be retried safely without mutating its auth payload.
+  const authHeaders = authAddress
+    ? await walletAuthHeaders(authAddress, { method: upperMethod, path: signedPath, body })
+    : null;
+
   const requestHeaders = { Accept: "application/json", ...headers };
-  if (body) requestHeaders["Content-Type"] = "application/json";
-  if (authAddress) {
-    Object.assign(
-      requestHeaders,
-      await walletAuthHeaders(authAddress, { method, path: signPath || path, body })
-    );
-  }
+  if (body !== undefined) requestHeaders["Content-Type"] = "application/json";
+  if (authHeaders) Object.assign(requestHeaders, authHeaders);
 
-  const response = await fetchWithTimeout(`${API_BASE_URL}${path}`, {
-    method,
+  const url = `${API_BASE_URL}${path}`;
+  const requestInit = {
+    method: upperMethod,
     headers: requestHeaders,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  };
+  const canRetry = isRetryableRequest({ method: upperMethod, path: signedPath });
 
-  if (!response.ok) {
-    let detail = "";
+  let attempt = 0; // 0 = initial request, 1..MAX_RETRIES = retry attempts
+  emitApiStatus({ state: "waking" });
+  while (true) {
+    if (signal?.aborted) throw createAbortError();
     try {
-      const payload = await response.json();
-      if (payload?.error?.message) detail = `: ${payload.error.message}`;
+      const response = await fetchWithTimeout(url, requestInit, signal);
+
+      if (response.ok) {
+        emitApiStatus({ state: "ok" });
+        if (response.status === 204) return null;
+        return response.json();
+      }
+
+      const httpError = await buildHttpError(response, upperMethod, path);
+      // Do not retry ordinary 4xx errors (or any non-temporary status).
+      if (!httpError.retryable || !canRetry || attempt >= MAX_RETRIES) {
+        emitApiStatus({ state: "error", error: httpError });
+        throw httpError;
+      }
+
+      attempt += 1;
+      const delayMs = randomRetryDelay();
+      emitApiStatus({ state: "retrying", attempt, maxRetries: MAX_RETRIES, delayMs, status: response.status });
+      await sleep(delayMs, signal);
+      // loop retries
     } catch (error) {
-      /* non-JSON error response */
+      if (signal?.aborted || error?.code === "REQUEST_CANCELLED") {
+        emitApiStatus({ state: "cancelled" });
+        throw createAbortError();
+      }
+
+      const retryable = error?.retryable === true || isRetryableNetworkError(error);
+      if (!retryable || !canRetry || attempt >= MAX_RETRIES) {
+        // Normalize timeout/network final errors for a clear message.
+        if (error?.name === "TimeoutError") {
+          error.message = "The ScholarFi API did not respond in time. Please try again.";
+        } else if (isRetryableNetworkError(error)) {
+          error.message = error?.message && !/failed to fetch|networkerror|load failed/i.test(error.message)
+            ? error.message
+            : "Could not reach the ScholarFi server. Please check your connection and try again.";
+        }
+        emitApiStatus({ state: "error", error });
+        throw error;
+      }
+
+      attempt += 1;
+      const delayMs = randomRetryDelay();
+      emitApiStatus({ state: "retrying", attempt, maxRetries: MAX_RETRIES, delayMs });
+      await sleep(delayMs, signal);
+      // loop retries
     }
-    throw new Error(`ScholarFi API ${method} ${path} failed (${response.status})${detail}`);
   }
-  if (response.status === 204) return null;
-  return response.json();
 };
 
 const writeContract = async (key, method, args = [], value = null) => {
@@ -147,18 +298,18 @@ const writeContract = async (key, method, args = [], value = null) => {
 
 const sameAddress = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
 
-export const getSnapshot = async (address = "") => {
+export const getSnapshot = async (address = "", { signal } = {}) => {
   const query = encodeURIComponent(address);
   const signedRead = (path) =>
     address
-      ? apiRequest(`${path}?address=${query}`, { authAddress: address, signPath: path }).catch(() => [])
+      ? apiRequest(`${path}?address=${query}`, { authAddress: address, signPath: path, signal }).catch(() => [])
       : Promise.resolve([]);
-  const ownProfile = address ? apiRequest("/users/me", { authAddress: address }).catch(() => null) : Promise.resolve(null);
+  const ownProfile = address ? apiRequest("/users/me", { authAddress: address, signal }).catch(() => null) : Promise.resolve(null);
 
   const [projects, users, investments, messages, requests, own] = await Promise.all([
-    apiRequest("/projects"),
-    apiRequest("/users"),
-    apiRequest("/investments"),
+    apiRequest("/projects", { signal }),
+    apiRequest("/users", { signal }),
+    apiRequest("/investments", { signal }),
     signedRead("/messages"),
     signedRead("/requests"),
     ownProfile,
@@ -177,25 +328,27 @@ export const getSnapshot = async (address = "") => {
   };
 };
 
-export const registerUser = async ({ address, name, email, role }) => {
+export const registerUser = async ({ address, name, email, role, signal }) => {
   const txHash = await writeContract("registry", "register", []);
   return apiRequest("/users", {
     method: "POST",
     authAddress: address,
     body: { address, name, email, role, txHash },
+    signal,
   });
 };
 
-export const addProject = async ({ owner, name, description, githubLink, category, goal }) => {
+export const addProject = async ({ owner, name, description, githubLink, category, goal, signal }) => {
   const txHash = await writeContract("pitch", "pitchProject", [name, description, githubLink]);
   return apiRequest("/projects", {
     method: "POST",
     authAddress: owner,
     body: { owner, name, description, githubLink, category, goal, txHash },
+    signal,
   });
 };
 
-export const invest = async ({ projectId, investor, amount }) => {
+export const invest = async ({ projectId, investor, amount, signal }) => {
   const value = Number(amount);
   if (!value || value <= 0) throw new Error("Enter a valid funding amount.");
   const txHash = await writeContract("funding", "fundProject", [projectId], value);
@@ -203,32 +356,37 @@ export const invest = async ({ projectId, investor, amount }) => {
     method: "POST",
     authAddress: investor,
     body: { projectId, investor, amount: value, txHash },
+    signal,
   });
 };
 
-export const addMilestone = async ({ projectId, title, actor }) =>
+export const addMilestone = async ({ projectId, title, actor, signal }) =>
   apiRequest(`/projects/${projectId}/milestones`, {
     method: "POST",
     authAddress: actor,
     body: { title },
+    signal,
   });
 
-export const toggleMilestone = async ({ projectId, milestoneId, actor }) =>
+export const toggleMilestone = async ({ projectId, milestoneId, actor, signal }) =>
   apiRequest(`/projects/${projectId}/milestones/${milestoneId}/toggle`, {
     method: "POST",
     authAddress: actor,
+    signal,
   });
 
-export const sendMessage = async ({ from, to, text }) =>
+export const sendMessage = async ({ from, to, text, signal }) =>
   apiRequest("/messages", {
     method: "POST",
     authAddress: from,
     body: { to, text },
+    signal,
   });
 
-export const requestFunding = async ({ from, to }) =>
+export const requestFunding = async ({ from, to, signal }) =>
   apiRequest("/requests", {
     method: "POST",
     authAddress: from,
     body: { to },
+    signal,
   });

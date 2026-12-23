@@ -304,3 +304,66 @@ test("chain proof cannot be silently skipped in production mode", async () => {
   assert.equal(response.body.error.code, "SERVICE_UNAVAILABLE");
   await close();
 });
+
+test("POST /users accepts an idempotent registration without a new UserRegistered event", async () => {
+  const verifier = {
+    verify: async (kind, proof) => {
+      assert.equal(kind, "user");
+      assert.equal(String(proof.wallet).toLowerCase(), scholar.address.toLowerCase());
+      return {};
+    },
+  };
+  const { app, close } = await makeApp({
+    config: { requireChainProof: true },
+    verifier,
+  });
+  const body = {
+    address: asBodyAddress(scholar),
+    name: "Idempotent Scholar",
+    email: "idempotent@example.com",
+    role: "scholar",
+    txHash: txHash("9"),
+  };
+
+  const created = await request(app)
+    .post("/users")
+    .set(await signHeaders(scholar, { scope: { method: "POST", path: "/users", body } }))
+    .send(body)
+    .expect(200);
+  assert.equal(created.body.name, "Idempotent Scholar");
+  assert.equal(created.body.address, asBodyAddress(scholar));
+
+  const users = await request(app).get("/users").expect(200);
+  assert.equal(users.body.length, 1);
+  assert.equal(users.body[0].email, undefined);
+  await close();
+});
+
+test("POST /users does not create a profile when registration proof fails", async () => {
+  const { badRequest: proofError } = require("../src/errors");
+  const verifier = {
+    verify: async () => {
+      throw proofError("The wallet is not registered on-chain.");
+    },
+  };
+  const { app, close } = await makeApp({
+    config: { requireChainProof: true },
+    verifier,
+  });
+  const body = {
+    address: asBodyAddress(scholar),
+    name: "Unregistered Scholar",
+    email: "unregistered@example.com",
+    role: "scholar",
+    txHash: txHash("a"),
+  };
+
+  const response = await request(app)
+    .post("/users")
+    .set(await signHeaders(scholar, { scope: { method: "POST", path: "/users", body } }))
+    .send(body)
+    .expect(400);
+  assert.match(response.body.error.message, /not registered on-chain/i);
+  assert.equal((await request(app).get("/users").expect(200)).body.length, 0);
+  await close();
+});

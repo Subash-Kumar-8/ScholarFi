@@ -3,8 +3,13 @@ pragma solidity ^0.8.20;
 
 /// @title ScholarFiSignup
 /// @notice Legacy profile contract kept for source parity. The production app
-///         uses the registry plus the off-chain API, so this contract is optional.
-/// @dev Emails are public on-chain here. Do not use with real personal data.
+///         uses ScholarFiRegistry plus the off-chain API, so this contract is
+///         NOT part of the production registration flow.
+/// @dev WARNING: PUBLIC PERSONAL DATA — the `name` and `email` fields are
+///      stored in public contract storage (`users` mapping) AND emitted in the
+///      public `AccountCreated` event. Anyone can read them on-chain forever.
+///      NEVER put real names, real email addresses, or any other personal
+///      information in this contract; use dummy/test values only.
 contract ScholarFiSignup {
     struct User {
         string name;

@@ -72,7 +72,7 @@ Optional overrides:
 | `REACT_APP_PITCH_CONTRACT` | Override the bundled pitch address |
 | `REACT_APP_FUNDING_CONTRACT` | Override the bundled funding address |
 | `REACT_APP_SIGNUP_CONTRACT` | Override the bundled signup address |
-| `REACT_APP_CHAIN_ID` | Override the network chain ID |
+| `REACT_APP_CHAIN_ID` | Optional cross-check of `REACT_APP_NETWORK` (`11142220` for sepolia, `42220` for mainnet); conflicting values show a configuration error |
 | `REACT_APP_RPC_URL` | Custom RPC endpoint |
 | `REACT_APP_EXPLORER_URL` | Custom block explorer |
 | `REACT_APP_REGISTRY_ABI` | JSON ABI override for the registry contract |
@@ -97,8 +97,9 @@ REQUIRE_CHAIN_PROOF=true
 ```
 
 `CORS_ORIGIN` is mandatory in production. `REQUIRE_SCOPED_SIGNATURE` binds each wallet signature to one
-method, path and body; `REQUIRE_CHAIN_PROOF` verifies the transaction receipt, contract, sender and
-event before storing a profile, pitch or pledge.
+method, path and body; `REQUIRE_CHAIN_PROOF` verifies the transaction receipt, contract, chain, sender
+and on-chain state (including `isUserRegistered` for profiles, since `register()` is idempotent and only
+emits `UserRegistered` on the first registration) before storing a profile, pitch or pledge.
 
 ### Backend API
 
