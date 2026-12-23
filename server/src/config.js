@@ -63,7 +63,7 @@ const corsFrom = (env, isProduction) => {
 const SEPOLIA_CONTRACTS = {
   registry: "0xbefCE89ad1364ca341b166d136e973a3C6025009",
   pitch: "0x767C7bBBA4AB2aC2f01E53c3Fb9A9bdb7861aA71",
-  funding: "0xA83c33dA764d35F2Fb2F355D3Bc125Dc8b034D56",
+  funding: "0x96f2980ccb7a76157bC5cb65DAfB2392Bf3A79b5",
 };
 
 const contractsFrom = (env, chainId) => {

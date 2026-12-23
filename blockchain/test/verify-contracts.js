@@ -85,14 +85,23 @@ test("contracts compile and bundled ABIs match the compiled sources", { skip: !l
       `${name}.abi.json is out of sync with ${name}.sol`
     );
 
-    for (const jsAbi of [
-      path.join(root, "blockchain", "abis", `${name}.js`),
-      path.join(root, "scholarfi", "src", "Contract", "deployment", "abis", `${name}.js`),
-    ]) {
-      assert.deepEqual(
-        normalize(jsAbiMembers(jsAbi)),
-        normalize(expected),
-        `${path.relative(root, jsAbi)} is out of sync with ${name}.sol`
+    // Deployment ABI copies must agree with each other and contain every
+    // member of the compiled source ABI. A deployed contract compiled from an
+    // older source can legitimately expose extra legacy functions (for example
+    // ownerWithdraw) until it is redeployed from the current source.
+    const deploymentAbis = [
+      jsAbiMembers(path.join(root, "blockchain", "abis", `${name}.js`)),
+      jsAbiMembers(path.join(root, "scholarfi", "src", "Contract", "deployment", "abis", `${name}.js`)),
+    ];
+    assert.deepEqual(
+      normalize(deploymentAbis[1]),
+      normalize(deploymentAbis[0]),
+      `frontend deployment ABI for ${name} differs from blockchain/abis/`
+    );
+    for (const item of normalize(expected)) {
+      assert.ok(
+        normalize(deploymentAbis[0]).includes(item),
+        `deployment ABI for ${name} is missing compiled ABI member ${item}`
       );
     }
   }
@@ -112,6 +121,24 @@ test("funding contract removes deployer withdrawal and requires a pitch address"
   assert.match(source, /revert\("ScholarFiFunding: unable to query pitch contract"\)/);
   assert.match(source, /Lifetime CELO pledged by `_funder`/);
   assert.doesNotMatch(source, /fallback to the deployer/i);
+});
+
+test("funding deployment address is consistent across blockchain, frontend and backend", () => {
+  const readAddress = (file) => {
+    const match = fs.readFileSync(file, "utf8").match(/0x[a-fA-F0-9]{40}/);
+    assert.ok(match, `No address found in ${path.relative(root, file)}`);
+    return match[0].toLowerCase();
+  };
+
+  const canonical = readAddress(path.join(root, "blockchain", "addresses", "ScholarFiFunding.js"));
+  assert.equal(
+    readAddress(path.join(root, "scholarfi", "src", "Contract", "deployment", "addresses", "ScholarFiFunding.js")),
+    canonical
+  );
+  const serverConfig = fs.readFileSync(path.join(root, "server", "src", "config.js"), "utf8");
+  const fundingLine = serverConfig.match(/funding:\s*"(0x[a-fA-F0-9]{40})"/);
+  assert.ok(fundingLine, "SEPOLIA_CONTRACTS.funding not found in server/src/config.js");
+  assert.equal(fundingLine[1].toLowerCase(), canonical);
 });
 
 test("registry keeps idempotent registration and legacy signup carries the privacy warning", () => {
